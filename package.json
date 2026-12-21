@@ -1,0 +1,29 @@
+{
+  "name": "invoicing-app",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": ["packages/*", "apps/*"],
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:api": "npm run dev -w @inv/api",
+    "dev:worker": "npm run dev -w @inv/worker",
+    "dev:web": "npm run dev -w @inv/web",
+    "build": "npm run build -w @inv/web",
+    "start": "node scripts/start-all.mjs",
+    "migrate": "tsx packages/core/src/migrate-cli.ts",
+    "seed": "tsx scripts/seed.ts",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit && npm run typecheck -w @inv/web",
+    "load:demo": "tsx scripts/load-demo.ts",
+    "demo:video": "tsx scripts/demo-video.ts",
+    "pdf:check": "tsx scripts/pdf-devanagari-check.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/pg": "^8.11.10",
+    "tsx": "^4.19.0",
+    "typescript": "~5.9.0",
+    "vitest": "^3.2.0"
+  }
+}
