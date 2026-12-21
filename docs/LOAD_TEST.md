@@ -66,7 +66,7 @@ this build, so no k6 numbers are reported.
 ## Results
 
 <!-- RESULTS:START -->
-### Latest run: 2026-12-21T05:36:24.128Z
+### Latest run: 2026-12-21T06:04:16.377Z
 
 Machine: 4 vCPU (Intel(R) Xeon(R) Processor @ 2.10GHz), 15.7 GB RAM, linux 6.18.44-fc-v3140, Node v22.23.5.
 Postgres 16 on the same machine. API, worker, Postgres and the load generator all share these 4 vCPUs.
@@ -74,28 +74,28 @@ Config: PDF threads 3, worker slots 8, API write pool 20, per-tenant create conc
 
 | Measure | Result |
 |---|---|
-| Phase 0: 480 creates for one business, nothing else running (no webhooks/readers) | 2392 ms (200.7 creates/s), latency p50 1354.9 ms, p95 2264.8 ms |
+| Phase 0: 480 creates for one business, nothing else running (no webhooks/readers) | 2338 ms (205.3 creates/s), latency p50 1394.5 ms, p95 2217.2 ms |
 | Main burst: invoices created at once | 500 (big tenant 480, small tenants 4 x 5) + 60 concurrent duplicate retries |
-| Burst wall time | 5361 ms (93.3 creates/s) |
-| Create latency (client side) | p50 4273.2 ms, p95 5129.7 ms, max 5267.8 ms |
-| Create latency, big tenant (480 creates queued for one business) | p50 4298.7 ms, p95 5134.5 ms |
-| Create latency, small tenants during the same burst | p50 229.7 ms, p95 251.9 ms, max 256.1 ms |
+| Burst wall time | 5919 ms (84.5 creates/s) |
+| Create latency (client side) | p50 4622.5 ms, p95 5634.8 ms, max 5831.7 ms |
+| Create latency, big tenant (480 creates queued for one business) | p50 4680.1 ms, p95 5638.9 ms |
+| Create latency, small tenants during the same burst | p50 246.6 ms, p95 262.7 ms, max 268.7 ms |
 | HTTP status of the 500 creates | {"201":500} |
-| Read latency before burst (GET /invoices, /dashboard) | p50 2.9 ms, p95 4.7 ms |
-| Read latency during burst (996 requests, 4 readers) | p50 6.8 ms, p95 43.4 ms, max 139.3 ms, errors 0 |
+| Read latency before burst (GET /invoices, /dashboard) | p50 3 ms, p95 6.7 ms |
+| Read latency during burst (1070 requests, 4 readers) | p50 7 ms, p95 44.5 ms, max 161.9 ms, errors 0 |
 | Webhook deliveries (incl. duplicates, shuffled) | 1480 from the mock gateway + 1480 extra replays |
 | Payments recorded vs unique gateway payments | 220 vs 220 |
 | Payment sources | reconciliation: 20, webhook: 200 |
-| PDF queue drained (from burst start) | 15.67 s |
-| PDF latency, created -> stored | p50 4.78 s, p95 9.89 s, max 10.39 s (target 30 s) |
-| PDF latency, small tenants (fairness) | p50 0.64 s, max 1.12 s (big tenant max 10.39 s) |
-| PDF render time per invoice (worker thread) | p50 76 ms, p95 143 ms |
+| PDF queue drained (from burst start) | 16.93 s |
+| PDF latency, created -> stored | p50 5.24 s, p95 10.59 s, max 11.15 s (target 30 s) |
+| PDF latency, small tenants (fairness) | p50 0.81 s, max 1.36 s (big tenant max 11.15 s) |
+| PDF render time per invoice (worker thread) | p50 83 ms, p95 155 ms |
 
 Checks:
 
 - PASS `invoicesCreated`: `{"expected":500,"actual":500,"ok":true}`
 - PASS `uniqueInvoiceNumbers`: `{"expected":500,"actual":500,"ok":true}`
-- PASS `gaplessPerBusiness`: `{"ok":true,"detail":[{"n":5,"seq":"1..5"},{"n":5,"seq":"1..5"},{"n":5,"seq":"1..5"},{"n":480,"seq":"1..480"},{"n":5,"seq":"1..5"}]}`
+- PASS `gaplessPerBusiness`: `{"ok":true,"detail":[{"n":5,"seq":"1..5"},{"n":5,"seq":"1..5"},{"n":480,"seq":"1..480"},{"n":5,"seq":"1..5"},{"n":5,"seq":"1..5"}]}`
 - PASS `invoiceNumberMaxLength`: `{"expected":"<= 16","actual":16,"ok":true}`
 - PASS `concurrentRetriesReturnedOriginal`: `{"ok":true,"replayedHeader":60,"of":60}`
 - PASS `lateRetriesReturnedOriginal`: `{"ok":true,"of":10}`
@@ -103,13 +103,13 @@ Checks:
 - PASS `paymentsRecordedEqualsUniqueGatewayPayments`: `{"recorded":220,"uniqueGatewayPayments":220,"ok":true}`
 - PASS `noPaymentRecordedTwice`: `{"duplicateGatewayPaymentIds":0,"ok":true}`
 - PASS `invoiceTotalsConsistentWithPayments`: `{"inconsistentInvoices":0,"ok":true}`
-- PASS `reconciliationRecoveredDroppedWebhooks`: `{"dropped":20,"firstRun":{"checked":220,"recorded":20,"duplicate":200,"unknownOrder":0,"notCaptured":0,"mismatch":0,"refundsChecked":0,"refundsRecorded":0},"secondRun":{"checked":220,"recorded":0,"duplicate":220,"unknownOrder":0,"notCaptured":0,"mismatch":0,"refundsChecked":0,"refundsRecorded":0},"ok":true}`
+- PASS `reconciliationRecoveredDroppedWebhooks`: `{"dropped":20,"recordedViaReconciliation":20,"scriptFirstRun":{"checked":220,"recorded":20,"duplicate":200,"unknownOrder":0,"notCaptured":0,"mismatch":0,"refundsChecked":0,"refundsRecorded":0},"scriptSecondRun":{"checked":220,"recorded":0,"duplicate":220,"unknownOrder":0,"notCaptured":0,"mismatch":0,"refundsChecked":0,"refundsRecorded":0},"ok":true}`
 - PASS `allPdfsReady`: `{"ready":500,"of":500,"ok":true}`
-- PASS `maxPdfLatencyUnder30s`: `{"maxSeconds":10.39,"targetSeconds":30,"ok":true}`
+- PASS `maxPdfLatencyUnder30s`: `{"maxSeconds":11.15,"targetSeconds":30,"ok":true}`
 - PASS `paymentFlowErrors`: `{"failures":0,"ok":true}`
-- PASS `readsStayFastDuringBurst`: `{"p95Ms":43.4,"maxAllowedMs":500,"errors":0,"ok":true}`
-- PASS `smallTenantCreatesNotBlocked`: `{"p95Ms":251.9,"maxAllowedMs":2000,"ok":true}`
-- PASS `smallTenantPdfsNotStarved`: `{"maxSeconds":1.12,"maxAllowedSeconds":10,"ok":true}`
+- PASS `readsStayFastDuringBurst`: `{"p95Ms":44.5,"maxAllowedMs":500,"errors":0,"ok":true}`
+- PASS `smallTenantCreatesNotBlocked`: `{"p95Ms":262.7,"maxAllowedMs":2000,"ok":true}`
+- PASS `smallTenantPdfsNotStarved`: `{"maxSeconds":1.36,"maxAllowedSeconds":10,"ok":true}`
 
 **All checks passed.** Raw output: [`docs/load-results/latest.json`](load-results/latest.json).
 <!-- RESULTS:END -->

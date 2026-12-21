@@ -1,5 +1,5 @@
 {
-  "runAt": "2026-12-21T05:36:24.128Z",
+  "runAt": "2026-12-21T06:04:16.377Z",
   "machine": {
     "cpus": 4,
     "cpuModel": "Intel(R) Xeon(R) Processor @ 2.10GHz",
@@ -28,39 +28,39 @@
   },
   "createIsolated": {
     "note": "Phase 0: 480 creates for one business, no webhooks, no readers (PDF worker running)",
-    "wallMs": 2392,
-    "throughputPerSec": 200.7,
+    "wallMs": 2338,
+    "throughputPerSec": 205.3,
     "latencyMs": {
       "n": 480,
-      "p50": 1354.9,
-      "p95": 2264.8,
-      "p99": 2335.9,
-      "max": 2353.5
+      "p50": 1394.5,
+      "p95": 2217.2,
+      "p99": 2283.2,
+      "max": 2298.5
     }
   },
   "create": {
-    "burstWallMs": 5361,
-    "throughputPerSec": 93.3,
+    "burstWallMs": 5919,
+    "throughputPerSec": 84.5,
     "latencyMs": {
       "n": 500,
-      "p50": 4273.2,
-      "p95": 5129.7,
-      "p99": 5234.4,
-      "max": 5267.8
+      "p50": 4622.5,
+      "p95": 5634.8,
+      "p99": 5720.5,
+      "max": 5831.7
     },
     "bigTenantLatencyMs": {
       "n": 480,
-      "p50": 4298.7,
-      "p95": 5134.5,
-      "p99": 5240.5,
-      "max": 5267.8
+      "p50": 4680.1,
+      "p95": 5638.9,
+      "p99": 5725.1,
+      "max": 5831.7
     },
     "smallTenantsLatencyMs": {
       "n": 20,
-      "p50": 229.7,
-      "p95": 251.9,
-      "p99": 256.1,
-      "max": 256.1
+      "p50": 246.6,
+      "p95": 262.7,
+      "p99": 268.7,
+      "max": 268.7
     },
     "statusCounts": {
       "201": 500
@@ -69,17 +69,17 @@
   "reads": {
     "baselineMs": {
       "n": 60,
-      "p50": 2.9,
-      "p95": 4.7,
-      "p99": 9.5,
-      "max": 9.5
+      "p50": 3,
+      "p95": 6.7,
+      "p99": 9.1,
+      "max": 9.1
     },
     "duringBurstMs": {
-      "n": 996,
-      "p50": 6.8,
-      "p95": 43.4,
-      "p99": 68.4,
-      "max": 139.3
+      "n": 1070,
+      "p50": 7,
+      "p95": 44.5,
+      "p99": 71.3,
+      "max": 161.9
     },
     "errors": 0
   },
@@ -90,7 +90,7 @@
     "extraReplays": 1480,
     "droppedWebhookPayments": 20,
     "nonOkWebhookResponses": 0,
-    "paymentsPhaseMs": 5379,
+    "paymentsPhaseMs": 5951,
     "recorded": 220,
     "uniqueGatewayPayments": 220,
     "bySource": [
@@ -119,34 +119,34 @@
     ]
   },
   "pdf": {
-    "drainMsFromBurstStart": 15665,
+    "drainMsFromBurstStart": 16929,
     "latencyMs": {
       "n": 500,
-      "p50": 4776.4,
-      "p95": 9894.8,
-      "p99": 10305.4,
-      "max": 10390.1
+      "p50": 5241.5,
+      "p95": 10589.9,
+      "p99": 11046.8,
+      "max": 11149.5
     },
     "bigTenantLatencyMs": {
       "n": 480,
-      "p50": 4986.4,
-      "p95": 9920.7,
-      "p99": 10326.4,
-      "max": 10390.1
+      "p50": 5439.7,
+      "p95": 10596.9,
+      "p99": 11085.7,
+      "max": 11149.5
     },
     "smallTenantsLatencyMs": {
       "n": 20,
-      "p50": 635.7,
-      "p95": 1099.3,
-      "p99": 1115.3,
-      "max": 1115.3
+      "p50": 814.1,
+      "p95": 1336.5,
+      "p99": 1357.1,
+      "max": 1357.1
     },
     "renderMsPerPdf": {
       "n": 500,
-      "p50": 76,
-      "p95": 143,
-      "p99": 169,
-      "max": 192
+      "p50": 83,
+      "p95": 155,
+      "p99": 179,
+      "max": 215
     },
     "targetSeconds": 30
   },
@@ -183,12 +183,12 @@
           "seq": "1..5"
         },
         {
-          "n": 5,
-          "seq": "1..5"
-        },
-        {
           "n": 480,
           "seq": "1..480"
+        },
+        {
+          "n": 5,
+          "seq": "1..5"
         },
         {
           "n": 5,
@@ -230,7 +230,8 @@
     },
     "reconciliationRecoveredDroppedWebhooks": {
       "dropped": 20,
-      "firstRun": {
+      "recordedViaReconciliation": 20,
+      "scriptFirstRun": {
         "checked": 220,
         "recorded": 20,
         "duplicate": 200,
@@ -240,7 +241,7 @@
         "refundsChecked": 0,
         "refundsRecorded": 0
       },
-      "secondRun": {
+      "scriptSecondRun": {
         "checked": 220,
         "recorded": 0,
         "duplicate": 220,
@@ -258,7 +259,7 @@
       "ok": true
     },
     "maxPdfLatencyUnder30s": {
-      "maxSeconds": 10.39,
+      "maxSeconds": 11.15,
       "targetSeconds": 30,
       "ok": true
     },
@@ -267,18 +268,18 @@
       "ok": true
     },
     "readsStayFastDuringBurst": {
-      "p95Ms": 43.4,
+      "p95Ms": 44.5,
       "maxAllowedMs": 500,
       "errors": 0,
       "ok": true
     },
     "smallTenantCreatesNotBlocked": {
-      "p95Ms": 251.9,
+      "p95Ms": 262.7,
       "maxAllowedMs": 2000,
       "ok": true
     },
     "smallTenantPdfsNotStarved": {
-      "maxSeconds": 1.12,
+      "maxSeconds": 1.36,
       "maxAllowedSeconds": 10,
       "ok": true
     }

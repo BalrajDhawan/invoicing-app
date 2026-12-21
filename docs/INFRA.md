@@ -114,7 +114,9 @@ Why it matters: the last days of March are the year's biggest month-end (busines
 
 **What the design already does:** the FY is part of the counter key, computed from the invoice date in IST, so the
 first invoice dated 1 April starts `…/27-28/000001` with no job, no lock and no deploy. Tested at the boundary
-(31 March 18:30 UTC). Back-dated invoices for 31 March still continue the old series.
+(31 March 18:30 UTC). Invoice dates must be in the current financial year, so from 1 April a back-dated
+31 March invoice is refused (see TRADEOFFS.md 3b); March invoices have to be issued by 31 March, or a configurable
+grace window (not built) would allow them into the old series until the GSTR-1 due date.
 
 Plan:
 
@@ -131,7 +133,8 @@ Plan:
    new numbers start at 000001 for the new FY and that 31 March numbers have no gaps.
 6. **1–3 April:** keep pre-scaled capacity until the month-start backlog (reminders, reports) drains; then scale back
    and lift the freeze after a short review.
-7. Communicate in advance: in-app banner about the new series, guidance for back-dated March invoices.
+7. Communicate in advance: in-app banner about the new series and a reminder in the last week of March to issue all
+   March invoices before midnight on 31 March (back-dated March invoices are refused from 1 April).
 
 ## Rough monthly cost model
 

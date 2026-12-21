@@ -15,10 +15,11 @@ _Last updated: 2026-12-21 (after the independent review). Branch: `claude/charmi
 | Production image under `docker run -m 512m` with the Render settings | peak **241 MiB** during seed + 300-invoice burst + ~600 PDFs; no OOM |
 
 Load demo, final run (4 vCPU / 16 GB VM, everything on one box; full table in [docs/LOAD_TEST.md](docs/LOAD_TEST.md)):
-phase 0 (480 creates for one business, nothing else running) 2.39 s (201/s); main burst of 500 creates 5.36 s, all 201;
-small businesses' create p50 230 ms / p95 252 ms; reads during the burst p50 6.8 ms / p95 43 ms, 0 errors; payments
-recorded 220 == 220 unique gateway payments (20 via reconciliation; reconciliation checked exactly 220); PDF queue
-drained in 15.7 s, max PDF latency 10.4 s (target 30 s), small businesses' max PDF latency 1.12 s; render p50 76 ms.
+phase 0 (480 creates for one business, nothing else running) 2.34 s (205/s); main burst of 500 creates 5.92 s, all 201;
+small businesses' create p50 247 ms / p95 263 ms; reads during the burst p50 7 ms / p95 44 ms, 0 errors; payments
+recorded 220 == 220 unique gateway payments (20 via reconciliation); PDF queue
+drained in 16.9 s, max PDF latency 11.1 s (target 30 s), small businesses' max PDF latency 1.36 s; render p50 83 ms.
+Run twice back to back, each on a freshly created database: 17/17 both times.
 
 ## Review response
 
@@ -46,7 +47,7 @@ drained in 15.7 s, max PDF latency 10.4 s (target 30 s), small businesses' max P
 | m10 auth | Mostly | Login throttle (429 + Retry-After), equal timing for unknown emails, `trustProxy` limited to loopback by default. Signup still returns 409 for a registered email. |
 | m11 migrations vs INFRA.md | Fixed | `RUN_MIGRATIONS` switch, `lock_timeout` per migration, INFRA.md describes both modes. |
 | m12 compose | Fixed | Both services `build: .` with `pull_policy: build`; clean `up --build` verified. |
-| m13 load demo assertions | Fixed | Three new asserted thresholds. |
+| m13 load demo assertions | Fixed | Three new asserted thresholds. The dropped-webhook check now asserts that the 20 dropped payments end up recorded via reconciliation, whether the script's call or the worker's scheduled retry got there first (fixes a 16/17 flake seen by the reviewer). |
 | m14 accessibility / UX | Fixed | Text errors with `aria-describedby`, focus moves to the first error after render, progressbar label, footer contrast, h1 on public and checkout pages, no "Try again" on 404. axe: 0 serious/critical on 9 screens. |
 | m15 docs | Fixed | 10-hour assumption stated; assumed "today" cost breakdown with a line-by-line bridge; Chrome vs pdfkit **measured** (see below); impact estimates and experiment sizing; IRN plan; signature block added to the PDF. |
 | NITs | Fixed | Load demo stops its child process group; fresh-DB results; unused code removed; LIKE escaping; public page fetches once (`cache()`); Retry-After header; detail page stops polling once settled; deterministic sample item. |

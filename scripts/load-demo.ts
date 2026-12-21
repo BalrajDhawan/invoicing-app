@@ -179,6 +179,7 @@ async function main() {
   // --- payments pipeline, chained on each create as soon as it returns
   const createdIds = new Map<string, string>(); // key -> invoice id
   const payJobs: Promise<any>[] = [];
+  const droppedPaymentIds: string[] = [];
   const payStats = { checkouts: 0, mockPayCalls: 0, webhookDeliveries: 0, extraReplays: 0, droppedWebhookPayments: 0, nonOkWebhookResponses: 0 };
   let payPlanIdx = 0;
   const startPayment = (inv: any) => {
@@ -223,7 +224,8 @@ async function main() {
         ]);
         await replay([...a.signed, ...b.signed]);
       } else {
-        await pay(undefined, { mode: 'none', duplicates: 1, outOfOrder: false });
+        const dropped = await pay(undefined, { mode: 'none', duplicates: 1, outOfOrder: false });
+        droppedPaymentIds.push(dropped.paymentId);
         payStats.droppedWebhookPayments++;
       }
     })().catch((e) => { console.error('payment flow error:', e.message); throw e; }));
@@ -313,6 +315,10 @@ async function main() {
     `SELECT pe.result, count(*)::int AS n FROM payment_events pe
      WHERE pe.gateway = 'mock' AND pe.payload->'payload'->'payment'->'entity'->>'order_id' IN (SELECT gateway_order_id FROM payment_orders WHERE business_id = ANY($1::uuid[]))
      GROUP BY 1 ORDER BY 1`);
+  const [{ n: droppedRecovered }] = await q(
+    `SELECT count(*)::int AS n FROM payments WHERE gateway = 'mock' AND source = 'reconciliation' AND gateway_payment_id = ANY($1::text[])`,
+    [droppedPaymentIds],
+  );
   const bySource = await q(`SELECT source, count(*)::int AS n FROM payments WHERE business_id = ANY($1::uuid[]) GROUP BY 1 ORDER BY 1`);
 
   const retriesSameId = retryRes.every(({ r, res }) => res.status === 201 && res.body.id === createdIds.get(r.key));
@@ -332,7 +338,15 @@ async function main() {
     paymentsRecordedEqualsUniqueGatewayPayments: { recorded, uniqueGatewayPayments: unique_gateway, ok: recorded === unique_gateway },
     noPaymentRecordedTwice: { duplicateGatewayPaymentIds: dup_payment_ids, ok: dup_payment_ids === 0 },
     invoiceTotalsConsistentWithPayments: { inconsistentInvoices: inconsistent.length, ok: inconsistent.length === 0 },
-    reconciliationRecoveredDroppedWebhooks: { dropped: payStats.droppedWebhookPayments, firstRun: rec1.body, secondRun: rec2.body, ok: rec1.body.recorded === payStats.droppedWebhookPayments && rec2.body.recorded === 0 },
+    // Either this script's reconciliation call or the worker's own scheduled reconciliation may get there first;
+    // what matters is that every dropped-webhook payment ends up recorded exactly once, via reconciliation.
+    reconciliationRecoveredDroppedWebhooks: {
+      dropped: droppedPaymentIds.length,
+      recordedViaReconciliation: droppedRecovered,
+      scriptFirstRun: rec1.body,
+      scriptSecondRun: rec2.body,
+      ok: droppedPaymentIds.length === N_PAY_DROPPED && droppedRecovered === droppedPaymentIds.length && rec2.body.recorded === 0,
+    },
     allPdfsReady: { ready: pdfRows.filter((r) => r.pdf_status === 'ready').length, of: pdfRows.length, ok: pdfRows.every((r) => r.pdf_status === 'ready') },
     maxPdfLatencyUnder30s: { maxSeconds: round(Math.max(...pdfLat) / 1000, 2), targetSeconds: PDF_TARGET_S, ok: Math.max(...pdfLat) / 1000 < PDF_TARGET_S },
     paymentFlowErrors: { failures: payFailures, ok: payFailures === 0 },
