@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { AppError, config, getPool, many, notFound, one, signRazorpayBody } from '@inv/core';
 
@@ -26,17 +26,30 @@ const payBody = z.object({
     .default({ mode: 'async', duplicates: 1, outOfOrder: false }),
 });
 
-function paymentEntity(p: any, orderId: string) {
+function paymentEntity(p: any, orderId: string, notes: Record<string, string> = {}) {
   return {
     id: p.id,
     entity: 'payment',
     amount: Number(p.amount_paise),
-    currency: 'INR',
+    currency: p.currency ?? 'INR',
     status: p.status,
     order_id: orderId,
     method: p.method,
+    notes,
     captured: p.status === 'captured',
     created_at: Math.floor(new Date(p.created_at).getTime() / 1000),
+  };
+}
+
+function refundEntity(r: any) {
+  return {
+    id: r.id,
+    entity: 'refund',
+    amount: Number(r.amount_paise),
+    currency: 'INR',
+    payment_id: r.payment_id,
+    status: 'processed',
+    created_at: Math.floor(new Date(r.created_at).getTime() / 1000),
   };
 }
 
@@ -62,7 +75,7 @@ function buildEvents(payment: any, order: any, orderFullyPaid: boolean): MockDel
       account_id: 'acc_mock',
       event,
       contains: ['payment'],
-      payload: { payment: { entity: paymentEntity({ ...payment, status }, order.id) } },
+      payload: { payment: { entity: paymentEntity({ ...payment, status }, order.id, order.notes ?? {}) } },
       created_at: Math.floor(Date.now() / 1000),
     });
     return { eventId: rid('evt'), event, body, signature: signRazorpayBody(body, config.mockWebhookSecret) };
@@ -91,8 +104,16 @@ function shuffle<T>(a: T[]): T[] {
   return b;
 }
 
+/** Server-to-server endpoints authenticate like Razorpay's API: HTTP Basic, key id + key secret. */
+function requireKey(req: any) {
+  const want = Buffer.from('Basic ' + Buffer.from(`rzp_mock:${config.mockKeySecret}`).toString('base64'));
+  const got = Buffer.from(String(req.headers.authorization ?? ''));
+  if (got.length !== want.length || !timingSafeEqual(got, want)) throw new AppError(401, 'unauthorized', 'Mock gateway API key required');
+}
+
 export async function mockGatewayRoutes(app: FastifyInstance) {
   app.post('/orders', async (req, reply) => {
+    requireKey(req);
     const b = z
       .object({ amount: z.number().int().positive(), receipt: z.string().max(40).optional(), notes: z.record(z.string(), z.string()).optional() })
       .parse(req.body);
@@ -191,6 +212,7 @@ export async function mockGatewayRoutes(app: FastifyInstance) {
 
   /** Razorpay-like list endpoint used by reconciliation: from/to are unix seconds. */
   app.get('/payments', async (req) => {
+    requireKey(req);
     const q = z
       .object({
         from: z.coerce.number().int(),
@@ -201,10 +223,58 @@ export async function mockGatewayRoutes(app: FastifyInstance) {
       .parse(req.query);
     const rows = await many<any>(
       getPool(),
-      `SELECT * FROM mock_gateway.payments WHERE created_at >= to_timestamp($1) AND created_at <= to_timestamp($2)
+      `SELECT p.*, o.notes FROM mock_gateway.payments p JOIN mock_gateway.orders o ON o.id = p.order_id
+       WHERE p.created_at >= to_timestamp($1) AND p.created_at <= to_timestamp($2)
+       ORDER BY p.created_at, p.id LIMIT $3 OFFSET $4`,
+      [q.from, q.to, q.count, q.skip],
+    );
+    return { entity: 'collection', count: rows.length, items: rows.map((r) => paymentEntity(r, r.order_id, r.notes)) };
+  });
+
+  /** Operator refund (server-to-server). Emits a signed refund.processed webhook. */
+  app.post('/payments/:id/refund', async (req) => {
+    requireKey(req);
+    const id = (req.params as any).id;
+    const b = z.object({ amountPaise: z.number().int().positive().optional(), deliver: z.enum(['sync', 'none']).default('sync') }).parse(req.body ?? {});
+    const db = getPool();
+    const pay = await one<any>(db, `SELECT * FROM mock_gateway.payments WHERE id = $1 AND status = 'captured'`, [id]);
+    if (!pay) throw notFound('Payment');
+    const done = await one<{ s: number }>(db, `SELECT COALESCE(sum(amount_paise),0)::bigint AS s FROM mock_gateway.refunds WHERE payment_id = $1`, [id]);
+    const amount = b.amountPaise ?? Number(pay.amount_paise) - done!.s;
+    if (amount <= 0 || amount + done!.s > Number(pay.amount_paise)) throw new AppError(409, 'refund_exceeds_payment', 'Refund exceeds the payment');
+    const rf = await one<any>(db, `INSERT INTO mock_gateway.refunds (id, payment_id, amount_paise) VALUES ($1,$2,$3) RETURNING *`, [rid('rfnd'), id, amount]);
+    const order = await one<any>(db, `SELECT * FROM mock_gateway.orders WHERE id = $1`, [pay.order_id]);
+    const body = JSON.stringify({
+      entity: 'event',
+      event: 'refund.processed',
+      contains: ['refund', 'payment'],
+      payload: {
+        refund: { entity: refundEntity(rf) },
+        payment: { entity: paymentEntity(pay, pay.order_id, order?.notes ?? {}) },
+      },
+      created_at: Math.floor(Date.now() / 1000),
+    });
+    const d: MockDelivery = { eventId: rid('evt'), event: 'refund.processed', body, signature: signRazorpayBody(body, config.mockWebhookSecret) };
+    const status = b.deliver === 'sync' ? await deliver(d).catch(() => 0) : null;
+    return { refundId: rf.id, amountPaise: amount, deliveryStatus: status, signed: { eventId: d.eventId, body: d.body, signature: d.signature } };
+  });
+
+  app.get('/refunds', async (req) => {
+    requireKey(req);
+    const q = z
+      .object({
+        from: z.coerce.number().int(),
+        to: z.coerce.number().int(),
+        count: z.coerce.number().int().min(1).max(100).default(100),
+        skip: z.coerce.number().int().min(0).default(0),
+      })
+      .parse(req.query);
+    const rows = await many<any>(
+      getPool(),
+      `SELECT * FROM mock_gateway.refunds WHERE created_at >= to_timestamp($1) AND created_at <= to_timestamp($2)
        ORDER BY created_at, id LIMIT $3 OFFSET $4`,
       [q.from, q.to, q.count, q.skip],
     );
-    return { entity: 'collection', count: rows.length, items: rows.map((r) => paymentEntity(r, r.order_id)) };
+    return { entity: 'collection', count: rows.length, items: rows.map(refundEntity) };
   });
 }

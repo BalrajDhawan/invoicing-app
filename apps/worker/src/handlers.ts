@@ -1,8 +1,6 @@
 import {
-  config,
   formatINRSafe,
   getStorage,
-  logger,
   many,
   one,
   pdfDataFor,
@@ -77,17 +75,19 @@ export async function postCreate(ctx: HandlerCtx, job: Job) {
       [businessId, it.name, it.hsn, it.unitPricePaise, it.gstRateBp],
     );
   }
-  const stats = await one<{ n: number; biz_created: Date }>(
+  // Activation is judged on the invoice's own creation time, not when this (possibly delayed) job runs.
+  const stats = await one<{ n: number; biz_created: Date; inv_created: Date }>(
     ctx.db,
-    `SELECT (SELECT count(*)::int FROM invoices WHERE business_id = $1) AS n,
-            (SELECT created_at FROM businesses WHERE id = $1) AS biz_created`,
-    [businessId],
+    `SELECT (SELECT count(*)::int FROM invoices WHERE business_id = $1 AND created_at <= i.created_at) AS n,
+            (SELECT created_at FROM businesses WHERE id = $1) AS biz_created, i.created_at AS inv_created
+     FROM invoices i WHERE i.id = $2`,
+    [businessId, p.invoiceId],
   );
   if (!stats) return;
   if (stats.n >= 1) {
     await track(ctx.db, { businessId, userId: p.userId, name: 'first_invoice_created', props: { invoiceId: p.invoiceId } });
   }
-  const weekOne = Date.now() - new Date(stats.biz_created).getTime() <= 7 * 86_400_000;
+  const weekOne = new Date(stats.inv_created).getTime() - new Date(stats.biz_created).getTime() <= 7 * 86_400_000;
   if (stats.n >= 3 && weekOne) {
     await track(ctx.db, { businessId, userId: p.userId, name: 'third_invoice_in_week_one', props: { invoiceId: p.invoiceId } });
   }
@@ -108,7 +108,7 @@ export async function invoiceEmail(ctx: HandlerCtx, job: Job) {
     recipient: inv.customer_snapshot.email ?? null,
     subject: `Invoice ${inv.number} from ${inv.business_snapshot.name}`,
     body: `Amount ${formatINRSafe(inv.total_paise)}. View and pay: ${publicInvoiceUrl(inv.id)}`,
-    dedupeKey: `email:invoice:${inv.id}`,
+    dedupeKey: `email:invoice:${inv.id}:${job.payload.sendId ?? job.id}`,
   });
 }
 
@@ -193,5 +193,3 @@ export const handlers: Record<string, (ctx: HandlerCtx, job: Job) => Promise<voi
   'plan.notice_fanout': planNoticeFanout,
 };
 
-void config;
-void logger;

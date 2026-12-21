@@ -2,6 +2,7 @@ import { hostname } from 'node:os';
 import {
   claimJob,
   completeJob,
+  heartbeat,
   failJob,
   getPool,
   jobsTotal,
@@ -52,6 +53,8 @@ export async function startWorker(opts: WorkerOptions): Promise<() => Promise<vo
         continue;
       }
       const t0 = performance.now();
+      // Long jobs (plan-notice fan-out, slow providers) keep their lease alive instead of being re-run elsewhere.
+      const hb = setInterval(() => void heartbeat(db, job!.id, workerId, leaseSeconds).catch(() => {}), (leaseSeconds * 1000) / 3);
       try {
         const h = handlers[job.kind];
         if (!h) throw new PermanentError(`no handler for ${job.kind}`);
@@ -66,6 +69,7 @@ export async function startWorker(opts: WorkerOptions): Promise<() => Promise<vo
         logger.warn({ jobId: job.id, kind: job.kind, attempts: job.attempts, outcome, err: msg }, 'job failed');
         if (outcome === 'dead' && job.kind === 'pdf.render') await markPdfFailed(ctx, job, msg).catch(() => {});
       }
+      clearInterval(hb);
       if (performance.now() - t0 > 5000) logger.warn({ jobId: job.id, kind: job.kind }, 'slow job');
     }
   };

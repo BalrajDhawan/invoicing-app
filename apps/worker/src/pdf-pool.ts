@@ -6,7 +6,11 @@ interface Task {
   data: PdfInvoiceData;
   resolve: (r: { pdf: Buffer; ms: number }) => void;
   reject: (e: Error) => void;
+  timer?: NodeJS.Timeout;
 }
+
+/** A render that takes longer than this is treated as hung: the thread is killed and replaced. */
+const RENDER_TIMEOUT_MS = Number(process.env.PDF_RENDER_TIMEOUT_MS ?? 20_000);
 
 /** Fixed-size pool of worker threads for PDF rendering. A crashed thread is replaced. */
 export class PdfPool {
@@ -26,25 +30,44 @@ export class PdfPool {
       const task = this.busy.get(w);
       this.busy.delete(w);
       if (task) {
+        clearTimeout(task.timer);
         if (m.ok) task.resolve({ pdf: Buffer.from(m.pdf), ms: m.ms });
         else task.reject(new Error(m.error));
       }
       this.release(w);
     });
-    w.on('error', (err) => {
+    const fail = (err: Error) => {
       const task = this.busy.get(w);
       this.busy.delete(w);
-      task?.reject(err);
+      this.idle = this.idle.filter((x) => x !== w);
+      if (task) {
+        clearTimeout(task.timer);
+        task.reject(err);
+      }
+    };
+    w.on('error', (err) => fail(err));
+    // Any exit (crash, OOM, terminate after timeout): fail the in-flight task and replace the thread.
+    w.on('exit', (code) => {
+      fail(new Error(`pdf thread exited (${code})`));
       if (!this.closed) this.spawn();
     });
     this.release(w);
   }
 
+  private dispatch(w: Worker, task: Task) {
+    this.busy.set(w, task);
+    task.timer = setTimeout(() => {
+      task.reject(new Error(`pdf render timed out after ${RENDER_TIMEOUT_MS} ms`));
+      this.busy.delete(w);
+      void w.terminate(); // 'exit' handler spawns a replacement
+    }, RENDER_TIMEOUT_MS);
+    w.postMessage({ id: task.id, data: task.data });
+  }
+
   private release(w: Worker) {
     const next = this.queue.shift();
     if (next) {
-      this.busy.set(w, next);
-      w.postMessage({ id: next.id, data: next.data });
+      this.dispatch(w, next);
     } else {
       this.idle.push(w);
     }
@@ -55,8 +78,7 @@ export class PdfPool {
       const task: Task = { id: ++this.seq, data, resolve, reject };
       const w = this.idle.pop();
       if (w) {
-        this.busy.set(w, task);
-        w.postMessage({ id: task.id, data });
+        this.dispatch(w, task);
       } else {
         this.queue.push(task);
       }

@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import type { GatewayEvent, GatewayPayment } from './types';
+import type { GatewayDispute, GatewayEvent, GatewayPayment, GatewayRefund } from './types';
 
 /**
  * Razorpay webhook scheme: header X-Razorpay-Signature = hex(HMAC-SHA256(webhook_secret, raw_body)).
@@ -27,15 +27,34 @@ const header = (h: Record<string, string | string[] | undefined>, k: string) => 
   return Array.isArray(v) ? v[0] : v;
 };
 
+const notesOf = (n: unknown): Record<string, string> =>
+  n && typeof n === 'object' && !Array.isArray(n) ? Object.fromEntries(Object.entries(n).map(([k, v]) => [k, String(v)])) : {};
+
 export function paymentFromEntity(e: any): GatewayPayment {
   return {
     id: e.id,
     orderId: e.order_id,
     amountPaise: Number(e.amount),
+    currency: String(e.currency ?? ''),
     status: e.status,
     method: e.method ?? null,
+    notes: notesOf(e.notes),
     createdAt: new Date(Number(e.created_at) * 1000),
   };
+}
+
+export function refundFromEntity(e: any): GatewayRefund {
+  return {
+    id: e.id,
+    paymentId: e.payment_id,
+    amountPaise: Number(e.amount),
+    currency: String(e.currency ?? ''),
+    createdAt: new Date(Number(e.created_at) * 1000),
+  };
+}
+
+export function disputeFromEntity(e: any): GatewayDispute {
+  return { id: e.id, paymentId: e.payment_id, amountPaise: Number(e.amount), status: String(e.status ?? '') };
 }
 
 export function parseRazorpayEvent(rawBody: Buffer, headers: Record<string, string | string[] | undefined>): GatewayEvent {
@@ -43,10 +62,14 @@ export function parseRazorpayEvent(rawBody: Buffer, headers: Record<string, stri
   const eventId = header(headers, 'x-razorpay-event-id');
   if (!eventId) throw new Error('missing x-razorpay-event-id');
   const entity = body?.payload?.payment?.entity;
+  const refund = body?.payload?.refund?.entity;
+  const dispute = body?.payload?.dispute?.entity;
   return {
     eventId,
     type: String(body.event),
     payment: entity ? paymentFromEntity(entity) : null,
+    refund: refund ? refundFromEntity(refund) : null,
+    dispute: dispute ? disputeFromEntity(dispute) : null,
     raw: body,
   };
 }

@@ -1,4 +1,4 @@
-import { enqueue, getGateway, logger, one, PRIORITY, reapExpiredLeases, reconcile, type Db } from '@inv/core';
+import { enqueue, getGateway, logger, one, PRIORITY, reapExpiredLeases, reconcile, reconcileFromWatermark, type Db } from '@inv/core';
 
 /**
  * Periodic tasks. Every worker runs this loop; a task runs only on the worker that wins the
@@ -36,13 +36,17 @@ export const TASKS: Array<{ name: string; every: number; run: (db: Db) => Promis
     },
   },
   {
+    // From the last successful watermark (minus overlap) to now; the watermark only advances on success,
+    // so a worker or gateway outage of any length is caught up. Recording is idempotent.
     name: 'reconcile_payments',
     every: 300,
-    run: async (db) => {
-      const to = new Date();
-      const from = new Date(to.getTime() - 2 * 3600_000); // overlapping window; recording is idempotent
-      return reconcile(db, getGateway(), { from, to });
-    },
+    run: (db) => reconcileFromWatermark(db, getGateway()),
+  },
+  {
+    // Belt and braces: a daily sweep of the last 7 days, independent of the watermark.
+    name: 'reconcile_daily_sweep',
+    every: 86_400,
+    run: (db) => reconcile(db, getGateway(), { from: new Date(Date.now() - 7 * 86_400_000), to: new Date() }),
   },
   {
     // Reminders (Pro feature): 2 days before due, on the due date, 3 and 7 days after.
@@ -96,6 +100,7 @@ export const TASKS: Array<{ name: string; every: number; run: (db: Db) => Promis
       await db.query(`DELETE FROM jobs WHERE status = 'done' AND finished_at < now() - interval '7 days'`);
       await db.query(`DELETE FROM outbox WHERE published_at < now() - interval '7 days'`);
       await db.query(`DELETE FROM sessions WHERE expires_at < now()`);
+      await db.query(`DELETE FROM invoice_drafts WHERE updated_at < now() - interval '30 days'`);
     },
   },
 ];
@@ -110,7 +115,12 @@ export async function schedulerTick(db: Db) {
         }
       }
     } catch (err) {
-      logger.error({ err, task: t.name }, 'scheduled task failed');
+      logger.error({ err, task: t.name }, 'scheduled task failed; will retry in 30 s');
+      // claimRun stamped the run before executing; move the stamp back so a failed run retries soon
+      // instead of waiting a whole interval.
+      await db
+        .query(`UPDATE scheduler_runs SET last_run_at = now() - make_interval(secs => $2) + interval '30 seconds' WHERE name = $1`, [t.name, t.every])
+        .catch(() => {});
     }
   }
 }

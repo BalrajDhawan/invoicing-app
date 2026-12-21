@@ -1,12 +1,15 @@
 import type { FastifyInstance } from 'fastify';
 import { planVersionSchema } from '@inv/shared';
+import { timingSafeEqual } from 'node:crypto';
 import { AppError, config, getGateway, getPool, PlanChangeRejected, reconcile, schedulePlanVersion } from '@inv/core';
 import { z } from 'zod';
 
 /** Operator endpoints, protected by a static admin token (production: SSO + audit log). */
 export async function adminRoutes(app: FastifyInstance) {
   app.addHook('preHandler', async (req) => {
-    if (req.headers['x-admin-token'] !== config.adminToken) throw new AppError(403, 'forbidden', 'Admin token required');
+    const got = Buffer.from(String(req.headers['x-admin-token'] ?? ''));
+    const want = Buffer.from(config.adminToken);
+    if (got.length !== want.length || !timingSafeEqual(got, want)) throw new AppError(403, 'forbidden', 'Admin token required');
   });
 
   app.post('/plans/:code/versions', async (req, reply) => {
@@ -28,6 +31,17 @@ export async function adminRoutes(app: FastifyInstance) {
     const to = new Date();
     const from = new Date(to.getTime() - b.minutes * 60_000);
     return reconcile(getPool(), getGateway(), { from, to });
+  });
+
+  /** Dead-letter recovery: put dead jobs (one id, or all of a kind) back on the queue. */
+  app.post('/jobs/requeue', async (req) => {
+    const b = z.object({ id: z.number().int().optional(), kind: z.string().max(60).optional() }).refine((v) => v.id || v.kind, 'id or kind').parse(req.body ?? {});
+    const r = await getPool().query(
+      `UPDATE jobs SET status = 'queued', attempts = 0, run_at = now(), last_error = NULL, finished_at = NULL
+       WHERE status = 'dead' AND ($1::bigint IS NULL OR id = $1) AND ($2::text IS NULL OR kind = $2)`,
+      [b.id ?? null, b.kind ?? null],
+    );
+    return { requeued: r.rowCount };
   });
 
   app.post('/businesses/:id/plan', async (req) => {

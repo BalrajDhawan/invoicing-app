@@ -8,7 +8,12 @@ const DAY_MS = 86_400_000;
 export interface PlanTerms {
   pricePaise: number;
   monthlyInvoiceLimit: number | null;
+  /** Feature flags (branding, reminders, users...). Removing or changing one is a change too. */
+  features?: Record<string, unknown>;
 }
+
+const sameFeatures = (a: Record<string, unknown> = {}, b: Record<string, unknown> = {}) =>
+  JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
 
 export interface EffectivePlan extends PlanTerms {
   planCode: string;
@@ -38,7 +43,8 @@ export function validatePlanChange(args: {
   const changed =
     !current ||
     current.pricePaise !== proposed.pricePaise ||
-    current.monthlyInvoiceLimit !== proposed.monthlyInvoiceLimit;
+    current.monthlyInvoiceLimit !== proposed.monthlyInvoiceLimit ||
+    (proposed.features !== undefined && !sameFeatures(current.features, proposed.features));
   if (!changed) return { ok: true, changed: false };
   if (affectedBusinesses === 0) return { ok: true, changed: true };
   const earliest = new Date(now.getTime() + NOTICE_DAYS * DAY_MS);
@@ -98,7 +104,9 @@ export async function schedulePlanVersion(
       planCode,
     ]);
     const res = validatePlanChange({
-      current: current ? { pricePaise: current.price_paise, monthlyInvoiceLimit: current.monthly_invoice_limit } : null,
+      current: current
+        ? { pricePaise: current.price_paise, monthlyInvoiceLimit: current.monthly_invoice_limit, features: current.features }
+        : null,
       proposed: input,
       now,
       affectedBusinesses: affected!.n,

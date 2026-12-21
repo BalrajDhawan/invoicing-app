@@ -22,6 +22,8 @@ export async function migrate(db: pg.Pool, log: (m: string) => void = () => {}) 
       const sql = readFileSync(DIR + f, 'utf8');
       await client.query('BEGIN');
       try {
+        // Never queue behind live traffic for long: fail the migration instead of stalling the table.
+        await client.query(`SET LOCAL lock_timeout = '${process.env.MIGRATION_LOCK_TIMEOUT ?? '5s'}'`);
         await client.query(sql);
         await client.query('INSERT INTO schema_migrations(name) VALUES ($1)', [f]);
         await client.query('COMMIT');

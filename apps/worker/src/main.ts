@@ -3,7 +3,7 @@ import { config, getPool, migrate, logger, closePool, registry } from '@inv/core
 import { startWorker } from './index';
 
 process.env.SERVICE_NAME ??= 'worker';
-await migrate(getPool(), (m) => logger.info(m));
+if (config.runMigrations) await migrate(getPool(), (m) => logger.info(m));
 const stop = await startWorker({ concurrency: config.workerConcurrency, pdfThreads: config.pdfThreads });
 
 // Worker metrics (PDF render time, created -> stored latency, job outcomes) for Prometheus scraping.

@@ -97,6 +97,8 @@ async function invoices(businessId: string, custIds: string[], n: number, opts: 
           orderId,
           amountPaise: full ? r.invoice.totalPaise : Math.floor(r.invoice.totalPaise / 2),
           status: 'captured',
+          currency: 'INR',
+          notes: {},
           method: 'upi',
           createdAt: new Date(Date.parse(issue) + 3 * 86_400_000),
         }, 'reconciliation'),

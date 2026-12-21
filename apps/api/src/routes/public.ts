@@ -9,7 +9,7 @@ export async function publicRoutes(app: FastifyInstance) {
     if (!id) throw notFound('Invoice');
     const db = getPool();
     const row = await getInvoiceRow(db, null, id);
-    if (!row || row.status === 'void') throw notFound('Invoice');
+    if (!row) throw notFound('Invoice');
     const dto = toDto(row, await getLines(db, id));
     const b = row.business_snapshot;
     reply.header('cache-control', 'private, no-store');

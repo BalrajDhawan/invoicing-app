@@ -11,6 +11,8 @@ import {
 import {
   AppError,
   requeueMissingPdf,
+  cancelInvoice,
+  creditNoteFor,
   createInvoice,
   dashboard,
   effectivePlan,
@@ -29,6 +31,8 @@ import {
   PRIORITY,
   sendInvoice,
   usageThisMonth,
+  escapeLike,
+  withTx,
 } from '@inv/core';
 import { auth, requireAuth } from '../context';
 import { KeyedLimiter } from '../limiter';
@@ -83,7 +87,17 @@ export async function appRoutes(app: FastifyInstance) {
   app.post('/plan', async (req) => {
     const a = auth(req);
     const { planCode } = z.object({ planCode: z.enum(['free', 'pro']) }).parse(req.body);
-    await getPool().query(`UPDATE businesses SET plan_code = $2 WHERE id = $1`, [a.businessId, planCode]);
+    await withTx(getPool(), async (tx) => {
+      await tx.query(`UPDATE businesses SET plan_code = $2 WHERE id = $1`, [a.businessId, planCode]);
+      // Joining a plan that already has a scheduled change: the business is told now, at the moment it joins
+      // (the plan page shows it before switching), so nobody gets less notice than the time they chose the plan.
+      await tx.query(
+        `INSERT INTO plan_change_notices (business_id, plan_version_id, effective_at)
+         SELECT $1, id, effective_at FROM plan_versions WHERE plan_code = $2 AND effective_at > now()
+         ON CONFLICT DO NOTHING`,
+        [a.businessId, planCode],
+      );
+    });
     return { ok: true, planCode };
   });
 
@@ -96,9 +110,9 @@ export async function appRoutes(app: FastifyInstance) {
     const rows = await many(
       getPool(),
       `SELECT id, name, phone, email, gstin, state_code AS "stateCode", address FROM customers
-       WHERE business_id = $1 AND ($2 = '' OR lower(name) LIKE $3 OR phone LIKE $3)
-       ORDER BY last_used_at DESC NULLS LAST, created_at DESC LIMIT $4`,
-      [a.businessId, q, `%${q.toLowerCase()}%`, limit],
+       WHERE business_id = $1 AND NOT is_sample AND ($2 = '' OR lower(name) LIKE $3 OR phone LIKE $3)
+       ORDER BY last_used_at DESC NULLS LAST, created_at DESC, name LIMIT $4`,
+      [a.businessId, q, `%${escapeLike(q.toLowerCase())}%`, limit],
     );
     return { items: rows };
   });
@@ -126,8 +140,8 @@ export async function appRoutes(app: FastifyInstance) {
       getPool(),
       `SELECT id, name, hsn, unit_price_paise AS "unitPricePaise", gst_rate_bp AS "gstRateBp", unit FROM items
        WHERE business_id = $1 AND ($2 = '' OR lower(name) LIKE $3)
-       ORDER BY last_used_at DESC NULLS LAST, created_at DESC LIMIT $4`,
-      [a.businessId, q, `%${q.toLowerCase()}%`, limit],
+       ORDER BY last_used_at DESC NULLS LAST, created_at DESC, name LIMIT $4`,
+      [a.businessId, q, `%${escapeLike(q.toLowerCase())}%`, limit],
     );
     return { items: rows };
   });
@@ -150,7 +164,8 @@ export async function appRoutes(app: FastifyInstance) {
     const a = auth(req);
     const rows = await many(
       getPool(),
-      `SELECT id, data, updated_at AS "updatedAt" FROM invoice_drafts WHERE business_id = $1 ORDER BY updated_at DESC LIMIT 20`,
+      `SELECT id, data, updated_at AS "updatedAt" FROM invoice_drafts
+       WHERE business_id = $1 AND updated_at > now() - interval '30 days' ORDER BY updated_at DESC LIMIT 10`,
       [a.businessId],
     );
     return { items: rows };
@@ -235,8 +250,10 @@ export async function appRoutes(app: FastifyInstance) {
     const inv = await getInvoice(getPool(), a.businessId, id, { withLines: true });
     if (!inv) throw notFound('Invoice');
     const payments = await paymentsForInvoice(getPool(), id);
+    const cn = inv.status === 'void' ? await creditNoteFor(getPool(), id) : null;
     return {
       ...inv,
+      creditNote: cn ? { number: cn.number, reason: cn.reason, createdAt: cn.created_at } : null,
       payments: payments.map((p: any) => ({
         id: p.id,
         amountPaise: p.amount_paise,
@@ -245,6 +262,9 @@ export async function appRoutes(app: FastifyInstance) {
         capturedAt: p.captured_at,
         gatewayPaymentId: p.gateway_payment_id,
         overpaid: p.overpaid,
+        status: p.status,
+        mismatchReason: p.mismatch_reason,
+        refundedPaise: p.refunded_paise,
       })),
     };
   });
@@ -258,7 +278,6 @@ export async function appRoutes(app: FastifyInstance) {
       userId: a.userId,
       invoiceId: id,
       channels: body.channels,
-      startedAt: body.startedAt,
     });
     if (r.createToSendMs !== null) req.log.info({ invoiceId: id, createToSendMs: r.createToSendMs }, 'invoice sent');
     return r;
@@ -306,6 +325,13 @@ export async function appRoutes(app: FastifyInstance) {
       });
     }
     return { ok: true };
+  });
+
+  app.post('/invoices/:id/cancel', async (req) => {
+    const a = auth(req);
+    const id = uuid.parse((req.params as any).id);
+    const { reason } = z.object({ reason: z.string().trim().min(3, 'Give a short reason').max(200) }).parse(req.body ?? {});
+    return cancelInvoice(getPool(), { businessId: a.businessId, invoiceId: id, reason });
   });
 
   app.get('/dashboard', async (req) => {

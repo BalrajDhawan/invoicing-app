@@ -30,9 +30,30 @@ function canonical(v: unknown): string {
 }
 
 export function requestHash(body: CreateInvoiceInput): string {
-  // startedAt/draftId are client bookkeeping, not part of the invoice content.
-  const { startedAt: _s, draftId: _d, ...content } = body;
+  // formElapsedMs/draftId are client bookkeeping, not part of the invoice content.
+  const { formElapsedMs: _f, draftId: _d, ...content } = body;
   return createHash('sha256').update(canonical(content)).digest('hex');
+}
+
+export function escapeLike(v: string) {
+  return v.replace(/[\\%_]/g, (c) => '\\' + c);
+}
+
+/**
+ * Invoice date rules (GST): within the current financial year and not in the future (1 day tolerance for
+ * clock/timezone edges). Order within the series is checked later, under the counter lock.
+ */
+export function validateIssueDate(issueDate: string, now = new Date()) {
+  const today = todayIST(now);
+  const tomorrow = addDays(today, 1);
+  const currentFy = financialYearOf(now);
+  const fyStart = `${currentFy.startYear}-04-01`;
+  if (issueDate > tomorrow) {
+    throw new AppError(400, 'invalid_issue_date', 'Invoice date cannot be in the future.');
+  }
+  if (issueDate < fyStart) {
+    throw new AppError(400, 'invalid_issue_date', `Invoice date must be in the current financial year (from ${fyStart}).`);
+  }
 }
 
 /** Today's date in IST as YYYY-MM-DD. */
@@ -95,6 +116,19 @@ export async function createInvoice(
       businessId,
     ]);
     if (!customer) throw notFound('Customer');
+    if (customer.is_sample) {
+      // Onboarding samples must never consume a real, immutable GST invoice number.
+      throw new AppError(400, 'sample_customer', 'Replace the sample customer with your real customer before creating the invoice.');
+    }
+    // Line item references must belong to this business too (tenant isolation for every id in the body).
+    const itemIds = [...new Set(input.lines.map((l) => l.itemId).filter(Boolean))] as string[];
+    if (itemIds.length) {
+      const owned = await one<{ n: number }>(tx, `SELECT count(*)::int AS n FROM items WHERE business_id = $1 AND id = ANY($2::uuid[])`, [
+        businessId,
+        itemIds,
+      ]);
+      if (owned!.n !== itemIds.length) throw notFound('Item');
+    }
 
     // 3. Everything that does not need the number happens first: totals, lines (FK deferred to COMMIT),
     //    idempotency link, outbox. The per-business counter rows are locked last, so the critical
@@ -102,7 +136,11 @@ export async function createInvoice(
     const plan = await effectivePlan(tx, businessId);
     const totals = computeInvoice(input.lines, biz.state_code, customer.state_code);
     const issueDate = input.issueDate ?? todayIST();
+    validateIssueDate(issueDate);
     const dueDate = input.dueDate === undefined ? addDays(issueDate, biz.default_due_days) : input.dueDate;
+    if (dueDate && dueDate < issueDate) {
+      throw new AppError(400, 'invalid_due_date', 'Due date cannot be before the invoice date.');
+    }
     const fy = financialYearOf(new Date(issueDate + 'T06:30:00Z'));
     const invoiceId = randomUUID();
 
@@ -183,6 +221,21 @@ export async function createInvoice(
       [businessId, fy.label],
     );
     const seq = counter!.last_seq;
+    // Chronological order within the series: checked while holding the counter row lock, so it is race-free.
+    if (seq > 1) {
+      const prev = await one<{ issue_date: string }>(
+        tx,
+        `SELECT issue_date FROM invoices WHERE business_id = $1 AND fy = $2 ORDER BY seq DESC LIMIT 1`,
+        [businessId, fy.label],
+      );
+      if (prev && issueDate < prev.issue_date) {
+        throw new AppError(
+          400,
+          'issue_date_before_previous',
+          `Invoice date cannot be earlier than your previous invoice (${prev.issue_date}). GST invoice numbers must follow the date order.`,
+        );
+      }
+    }
     const number = formatInvoiceNumber(seq, new Date(issueDate + 'T06:30:00Z'), biz.invoice_prefix);
 
     const businessSnapshot = {
@@ -204,7 +257,7 @@ export async function createInvoice(
     await tx.query(
       `INSERT INTO invoices (id, business_id, customer_id, fy, seq, number, issue_date, due_date, supply_type,
          business_snapshot, customer_snapshot, subtotal_paise, cgst_paise, sgst_paise, igst_paise, total_paise,
-         notes, show_branding, started_at)
+         notes, show_branding, form_ms)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
       [
         invoiceId,
@@ -225,7 +278,8 @@ export async function createInvoice(
         totals.totalPaise,
         input.notes ?? null,
         plan.features.branding !== false,
-        input.startedAt ? new Date(input.startedAt) : null,
+        // Monotonic client duration; anything over 30 minutes is not a real "filling the form" time.
+        input.formElapsedMs !== undefined && input.formElapsedMs <= 1_800_000 ? input.formElapsedMs : null,
       ],
     );
     return { invoiceId };
@@ -240,7 +294,7 @@ export async function createInvoice(
 const INVOICE_COLUMNS = `i.id, i.number, i.status, i.issue_date, i.due_date, i.supply_type, i.customer_id,
   i.customer_snapshot, i.business_snapshot, i.subtotal_paise, i.cgst_paise, i.sgst_paise, i.igst_paise,
   i.total_paise, i.amount_paid_paise, i.notes, i.pdf_status, i.pdf_ready_at, i.created_at, i.sent_at, i.paid_at,
-  i.show_branding, i.business_id, i.pdf_key, i.pdf_version, i.started_at`;
+  i.show_branding, i.business_id, i.pdf_key, i.pdf_version, i.form_ms, i.cancelled_at`;
 
 export function toDto(r: any, lines?: any[]): InvoiceDto {
   const c = r.customer_snapshot;
@@ -332,12 +386,13 @@ export async function listInvoices(
     where.push(`i.status = $${params.push(opts.status)}`);
   }
   if (opts.search) {
-    params.push(`%${opts.search.toLowerCase()}%`);
+    params.push(`%${escapeLike(opts.search.toLowerCase())}%`);
     where.push(`(lower(i.number) LIKE $${params.length} OR lower(i.customer_snapshot->>'name') LIKE $${params.length})`);
   }
   if (opts.before) {
     // Keyset pagination cursor: "<created_at ISO>|<id>"
-    const [ts, id] = opts.before.split('|');
+    const [ts, id = ''] = opts.before.split('|');
+    if (!ts || Number.isNaN(Date.parse(ts)) || !/^[0-9a-f-]{36}$/i.test(id)) throw new AppError(400, 'bad_cursor', 'Invalid page cursor');
     params.push(ts, id);
     where.push(`(i.created_at, i.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`);
   }
@@ -416,39 +471,50 @@ export function shareMessage(inv: InvoiceDto, businessName: string) {
 }
 
 /**
- * "Send": marks the invoice sent (issued -> sent; later states are left alone), queues email if asked,
- * returns the share links. Recording time-to-send for the activation metric.
+ * "Send" = the owner actually shared the invoice (tapped WhatsApp, copied the link, or asked for email).
+ * Marks it sent (issued -> sent; later states are left alone) and queues email if asked.
+ * Time-to-send is recorded on the FIRST send only:
+ *   form_ms (monotonic client duration, clamped at create) + (sent_at - created_at) (both server clock).
  */
 export async function sendInvoice(
   db: Db,
-  args: { businessId: string; userId?: string | null; invoiceId: string; channels: string[]; startedAt?: number },
+  args: { businessId: string; userId?: string | null; invoiceId: string; channels: string[] },
 ) {
   return withTx(db, async (tx) => {
+    const prev = await one<any>(
+      tx,
+      `SELECT status, sent_at FROM invoices WHERE id = $1 AND business_id = $2 FOR UPDATE`,
+      [args.invoiceId, args.businessId],
+    );
+    if (!prev) throw notFound('Invoice');
+    if (prev.status === 'void') throw new AppError(409, 'invoice_cancelled', 'This invoice was cancelled and cannot be sent.');
     const r = await one<any>(
       tx,
       `UPDATE invoices SET status = CASE WHEN status = 'issued' THEN 'sent' ELSE status END,
               sent_at = COALESCE(sent_at, now())
-       WHERE id = $1 AND business_id = $2 AND status <> 'void'
-       RETURNING id, sent_at, started_at, created_at, (xmax = 0) AS inserted`,
+       WHERE id = $1 AND business_id = $2
+       RETURNING sent_at, created_at, form_ms`,
       [args.invoiceId, args.businessId],
     );
-    if (!r) throw notFound('Invoice');
     const row = await getInvoiceRow(tx, args.businessId, args.invoiceId);
     const inv = toDto(row);
-    const started = args.startedAt ? new Date(args.startedAt) : r.started_at ? new Date(r.started_at) : null;
-    const sentAt = new Date(r.sent_at);
-    const createToSendMs = started ? Math.max(0, sentAt.getTime() - started.getTime()) : null;
+    const firstSend = prev.sent_at === null;
+    const createToSendMs =
+      firstSend && r.form_ms !== null
+        ? r.form_ms + Math.max(0, new Date(r.sent_at).getTime() - new Date(r.created_at).getTime())
+        : null;
+    const sendId = randomUUID();
     await writeOutbox(tx, {
       businessId: args.businessId,
       topic: 'invoice.sent',
       aggregateId: args.invoiceId,
-      payload: { channels: args.channels },
+      payload: { channels: args.channels, sendId },
     });
     await track(tx, {
       businessId: args.businessId,
       userId: args.userId,
       name: 'invoice_sent',
-      props: { invoiceId: args.invoiceId, channels: args.channels, createToSendMs },
+      props: { invoiceId: args.invoiceId, channels: args.channels, firstSend, createToSendMs },
     });
     const text = shareMessage(inv, row.business_snapshot.name);
     return {
@@ -457,9 +523,55 @@ export async function sendInvoice(
       whatsappUrl: whatsappLink(inv.customer.phone, text),
       emailQueued: args.channels.includes('email') && !!inv.customer.email,
       shareText: text,
+      firstSend,
       createToSendMs,
     };
   });
+}
+
+/**
+ * Cancel an issued invoice with a credit note for its full value (own gapless series "CN/26-27/000001").
+ * The invoice row is kept (immutable, status void); only invoices without received payments can be cancelled.
+ */
+export async function cancelInvoice(db: Db, args: { businessId: string; invoiceId: string; reason: string }) {
+  return withTx(db, async (tx) => {
+    const inv = await one<any>(
+      tx,
+      `SELECT id, status, total_paise, amount_paid_paise, fy FROM invoices WHERE id = $1 AND business_id = $2 FOR UPDATE`,
+      [args.invoiceId, args.businessId],
+    );
+    if (!inv) throw notFound('Invoice');
+    if (inv.status === 'void') throw new AppError(409, 'already_cancelled', 'This invoice is already cancelled.');
+    if (inv.amount_paid_paise > 0) {
+      throw new AppError(409, 'has_payments', 'This invoice has payments. Refund them before cancelling.');
+    }
+    const fy = financialYearOf(new Date());
+    const counter = await one<{ last_seq: number }>(
+      tx,
+      `INSERT INTO invoice_counters (business_id, fy, last_seq) VALUES ($1, $2, 1)
+       ON CONFLICT (business_id, fy) DO UPDATE SET last_seq = invoice_counters.last_seq + 1 RETURNING last_seq`,
+      [args.businessId, `CN-${fy.label}`],
+    );
+    const number = formatInvoiceNumber(counter!.last_seq, new Date(), 'CN');
+    const cn = await one<any>(
+      tx,
+      `INSERT INTO credit_notes (business_id, invoice_id, fy, seq, number, reason, total_paise)
+       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id, number, created_at`,
+      [args.businessId, inv.id, fy.label, counter!.last_seq, number, args.reason, inv.total_paise],
+    );
+    await tx.query(`UPDATE invoices SET status = 'void', cancelled_at = now() WHERE id = $1`, [inv.id]);
+    await tx.query(`UPDATE payment_orders SET status = 'expired' WHERE invoice_id = $1 AND status IN ('creating','created')`, [inv.id]);
+    await writeOutbox(tx, { businessId: args.businessId, topic: 'invoice.cancelled', aggregateId: inv.id, payload: { creditNoteId: cn.id } });
+    return { creditNoteId: cn.id as string, creditNoteNumber: cn.number as string };
+  });
+}
+
+export async function creditNoteFor(q: Queryable, invoiceId: string) {
+  return one<{ number: string; reason: string; created_at: Date }>(
+    q,
+    `SELECT number, reason, created_at FROM credit_notes WHERE invoice_id = $1`,
+    [invoiceId],
+  );
 }
 
 /** Data for the PDF template (from the immutable snapshots). */

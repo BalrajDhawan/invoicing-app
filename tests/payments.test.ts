@@ -7,10 +7,12 @@ import {
   many,
   one,
   reconcile,
+  reconcileFromWatermark,
   signRazorpayBody,
   parseRazorpayEvent,
   verifyRazorpaySignature,
   type GatewayPayment,
+  type GatewayRefund,
   type PaymentGateway,
 } from '../packages/core/src/index';
 import { db, invoiceInput, key, makeBusiness } from './helpers';
@@ -34,8 +36,12 @@ class FakeGateway implements PaymentGateway {
   parseWebhook(raw: Buffer, h: any) {
     return parseRazorpayEvent(raw, h);
   }
+  refundBooks: GatewayRefund[] = [];
   async listPayments() {
     return this.books;
+  }
+  async listRefunds() {
+    return this.refundBooks;
   }
 }
 
@@ -50,11 +56,11 @@ async function setup(totalLines = invoiceInput('x').lines) {
   return { businessId, invoice: r.invoice, orderId };
 }
 
-function event(type: string, paymentId: string, orderId: string, amount: number, status = 'captured') {
+function event(type: string, paymentId: string, orderId: string, amount: number, status = 'captured', extra: Record<string, unknown> = {}) {
   const body = JSON.stringify({
     entity: 'event',
     event: type,
-    payload: { payment: { entity: { id: paymentId, order_id: orderId, amount, status, method: 'upi', created_at: Math.floor(Date.now() / 1000) } } },
+    payload: { payment: { entity: { id: paymentId, order_id: orderId, amount, currency: 'INR', status, method: 'upi', created_at: Math.floor(Date.now() / 1000), ...extra } } },
   });
   return {
     raw: Buffer.from(body),
@@ -117,8 +123,8 @@ describe('payment webhooks', () => {
 
   it('reconciliation records a payment whose webhook was lost, and never double counts one that arrived', async () => {
     const { invoice, orderId } = await setup([{ description: 'X', quantity: 1, unitPricePaise: 50000, gstRateBp: 0 }]);
-    const viaWebhook: GatewayPayment = { id: `pay_w_${randomUUID().slice(0, 6)}`, orderId, amountPaise: 20000, status: 'captured', method: 'upi', createdAt: new Date() };
-    const lost: GatewayPayment = { id: `pay_l_${randomUUID().slice(0, 6)}`, orderId, amountPaise: 30000, status: 'captured', method: 'upi', createdAt: new Date() };
+    const viaWebhook: GatewayPayment = { id: `pay_w_${randomUUID().slice(0, 6)}`, orderId, amountPaise: 20000, status: 'captured', currency: 'INR', notes: {}, method: 'upi', createdAt: new Date() };
+    const lost: GatewayPayment = { id: `pay_l_${randomUUID().slice(0, 6)}`, orderId, amountPaise: 30000, status: 'captured', currency: 'INR', notes: {}, method: 'upi', createdAt: new Date() };
     const e = event('payment.captured', viaWebhook.id, orderId, viaWebhook.amountPaise);
     await handleWebhook(db(), gw, e.raw, e.headers);
     gw.books = [viaWebhook, lost, { ...lost, id: 'pay_failed_x', status: 'failed' }];
@@ -144,5 +150,131 @@ describe('payment webhooks', () => {
     await handleWebhook(db(), gw, e2.raw, e2.headers);
     const flagged = await many<any>(db(), `SELECT overpaid FROM payments WHERE invoice_id = $1 ORDER BY created_at`, [invoice.id]);
     expect(flagged.map((f) => f.overpaid)).toEqual([false, true]);
+  });
+
+  it('M1: an order the gateway created before we stored its id is matched by the signed orderRef note', async () => {
+    const { invoice } = await setup();
+    // Simulates a crash between our INSERT (status creating) and storing the gateway order id.
+    const ref = await one<{ id: string }>(
+      db(),
+      `INSERT INTO payment_orders (business_id, invoice_id, gateway, gateway_order_id, amount_paise, status)
+       SELECT business_id, id, 'mock', NULL, total_paise, 'creating' FROM invoices WHERE id = $1 RETURNING id`,
+      [invoice.id],
+    );
+    const e = event('payment.captured', `pay_m1_${randomUUID().slice(0, 6)}`, 'order_unseen_1', invoice.totalPaise, 'captured', {
+      notes: { orderRef: ref!.id, invoiceId: invoice.id },
+    });
+    const r = await handleWebhook(db(), gw, e.raw, e.headers);
+    expect(r).toEqual({ status: 200, result: 'recorded' });
+    const order = await one<any>(db(), `SELECT gateway_order_id, status FROM payment_orders WHERE id = $1`, [ref!.id]);
+    expect(order).toMatchObject({ gateway_order_id: 'order_unseen_1', status: 'paid' });
+  });
+
+  it('M1: with no order row at all, the signed invoiceId note recovers the payment', async () => {
+    const { invoice, businessId } = await setup();
+    const e = event('payment.captured', `pay_m1b_${randomUUID().slice(0, 6)}`, `order_lost_${randomUUID().slice(0, 6)}`, invoice.totalPaise, 'captured', {
+      notes: { invoiceId: invoice.id, businessId },
+    });
+    expect((await handleWebhook(db(), gw, e.raw, e.headers)).result).toBe('recorded');
+    expect((await one<any>(db(), `SELECT status FROM invoices WHERE id = $1`, [invoice.id])).status).toBe('paid');
+  });
+
+  it('M1: a truly unknown order is NOT consumed: 503 so the gateway retries, and the retry succeeds once the order exists', async () => {
+    const { invoice, businessId } = await setup();
+    const orderId = `order_late_${randomUUID().slice(0, 6)}`;
+    const e = event('payment.captured', `pay_m1c_${randomUUID().slice(0, 6)}`, orderId, invoice.totalPaise);
+    expect(await handleWebhook(db(), gw, e.raw, e.headers)).toEqual({ status: 503, result: 'unknown_order' });
+    expect(await one(db(), `SELECT 1 FROM payment_events WHERE event_id = $1`, [e.headers['x-razorpay-event-id']])).toBeNull();
+    await db().query(
+      `INSERT INTO payment_orders (business_id, invoice_id, gateway, gateway_order_id, amount_paise) VALUES ($1,$2,'mock',$3,$4)`,
+      [businessId, invoice.id, orderId, invoice.totalPaise],
+    );
+    expect((await handleWebhook(db(), gw, e.raw, e.headers)).result).toBe('recorded');
+  });
+
+  it('M3: a payment in another currency is stored as a mismatch and never marks the invoice paid', async () => {
+    const { invoice, orderId } = await setup();
+    const e = event('payment.captured', `pay_usd_${randomUUID().slice(0, 6)}`, orderId, invoice.totalPaise, 'captured', { currency: 'USD' });
+    expect((await handleWebhook(db(), gw, e.raw, e.headers)).result).toBe('mismatch');
+    const inv = await one<any>(db(), `SELECT status, amount_paid_paise FROM invoices WHERE id = $1`, [invoice.id]);
+    expect(inv).toMatchObject({ status: 'issued', amount_paid_paise: 0 });
+    expect((await one<any>(db(), `SELECT status, mismatch_reason FROM payments WHERE invoice_id = $1`, [invoice.id]))).toMatchObject({
+      status: 'mismatch',
+      mismatch_reason: 'currency USD',
+    });
+  });
+
+  it('M3: refunds reduce amount_paid through the same locked path, once; a refund before its capture is retried', async () => {
+    const { invoice, orderId } = await setup([{ description: 'R', quantity: 1, unitPricePaise: 10000, gstRateBp: 0 }]);
+    const payId = `pay_rf_${randomUUID().slice(0, 6)}`;
+    const refundEvt = (id: string, amount: number) => {
+      const body = JSON.stringify({
+        entity: 'event',
+        event: 'refund.processed',
+        payload: { refund: { entity: { id, payment_id: payId, amount, currency: 'INR', created_at: Math.floor(Date.now() / 1000) } } },
+      });
+      return { raw: Buffer.from(body), headers: { 'x-razorpay-signature': signRazorpayBody(body, SECRET), 'x-razorpay-event-id': `evt_${randomUUID()}` } };
+    };
+    const early = refundEvt(`rfnd_${randomUUID().slice(0, 6)}`, 4000);
+    expect((await handleWebhook(db(), gw, early.raw, early.headers)).status).toBe(503); // capture not seen yet
+    const cap = event('payment.captured', payId, orderId, 10000);
+    await handleWebhook(db(), gw, cap.raw, cap.headers);
+    expect((await one<any>(db(), `SELECT status FROM invoices WHERE id = $1`, [invoice.id])).status).toBe('paid');
+    // Gateway retries the early refund, plus a duplicate delivery of it
+    await Promise.all([handleWebhook(db(), gw, early.raw, early.headers), handleWebhook(db(), gw, early.raw, early.headers)]);
+    let inv = await one<any>(db(), `SELECT status, amount_paid_paise, paid_at FROM invoices WHERE id = $1`, [invoice.id]);
+    expect(inv).toMatchObject({ status: 'partially_paid', amount_paid_paise: 6000, paid_at: null });
+    const rest = refundEvt(`rfnd_${randomUUID().slice(0, 6)}`, 6000);
+    await handleWebhook(db(), gw, rest.raw, rest.headers);
+    inv = await one<any>(db(), `SELECT status, amount_paid_paise FROM invoices WHERE id = $1`, [invoice.id]);
+    expect(inv).toMatchObject({ status: 'issued', amount_paid_paise: 0 });
+    expect(await many(db(), `SELECT 1 FROM refunds WHERE invoice_id = $1`, [invoice.id])).toHaveLength(2);
+  });
+
+  it('M3: a lost dispute takes the money back', async () => {
+    const { invoice, orderId } = await setup([{ description: 'D', quantity: 1, unitPricePaise: 5000, gstRateBp: 0 }]);
+    const payId = `pay_dp_${randomUUID().slice(0, 6)}`;
+    const cap = event('payment.captured', payId, orderId, 5000);
+    await handleWebhook(db(), gw, cap.raw, cap.headers);
+    const body = JSON.stringify({
+      entity: 'event',
+      event: 'payment.dispute.lost',
+      payload: { dispute: { entity: { id: `disp_${randomUUID().slice(0, 6)}`, payment_id: payId, amount: 5000, status: 'lost' } } },
+    });
+    const r = await handleWebhook(db(), gw, Buffer.from(body), { 'x-razorpay-signature': signRazorpayBody(body, SECRET), 'x-razorpay-event-id': `evt_${randomUUID()}` });
+    expect(r.result).toBe('refund_recorded');
+    expect((await one<any>(db(), `SELECT status FROM invoices WHERE id = $1`, [invoice.id])).status).toBe('issued');
+  });
+
+  it('M2: the reconciliation watermark only advances on success, so an outage longer than any fixed window is caught up', async () => {
+    const { invoice, orderId } = await setup([{ description: 'W', quantity: 1, unitPricePaise: 7000, gstRateBp: 0 }]);
+    const g = new FakeGateway();
+    (g as any).name = 'razorpay'; // separate watermark row from other tests
+    await db().query(`UPDATE payment_orders SET gateway = 'razorpay' WHERE gateway_order_id = $1`, [orderId]);
+    const sixHoursAgo = new Date(Date.now() - 6 * 3600_000);
+    await db().query(
+      `INSERT INTO reconciliation_state (gateway, reconciled_until) VALUES ('razorpay', $1)
+       ON CONFLICT (gateway) DO UPDATE SET reconciled_until = $1`,
+      [sixHoursAgo],
+    );
+    const old: GatewayPayment = { id: `pay_old_${randomUUID().slice(0, 6)}`, orderId, amountPaise: 7000, currency: 'INR', status: 'captured', method: 'upi', notes: {}, createdAt: new Date(Date.now() - 5 * 3600_000) };
+    const seen: Array<[Date, Date]> = [];
+    g.listPayments = async (from: Date, to: Date) => {
+      seen.push([from, to]);
+      throw new Error('gateway down');
+    };
+    await expect(reconcileFromWatermark(db(), g)).rejects.toThrow('gateway down');
+    const after = await one<any>(db(), `SELECT reconciled_until, last_error FROM reconciliation_state WHERE gateway = 'razorpay'`);
+    expect(new Date(after.reconciled_until).getTime()).toBe(sixHoursAgo.getTime());
+    expect(after.last_error).toBe('gateway down');
+    // Gateway is back: the next run starts from the old watermark (minus overlap) and records the 5-hour-old payment.
+    g.listPayments = async (from: Date, to: Date) => {
+      seen.push([from, to]);
+      return [old].filter((p) => p.createdAt >= from && p.createdAt <= to);
+    };
+    const res = await reconcileFromWatermark(db(), g);
+    expect(res.recorded).toBe(1);
+    expect(seen[1][0].getTime()).toBeLessThan(sixHoursAgo.getTime());
+    expect((await one<any>(db(), `SELECT status FROM invoices WHERE id = $1`, [invoice.id])).status).toBe('paid');
   });
 });

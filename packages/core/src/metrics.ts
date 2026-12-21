@@ -34,6 +34,12 @@ export const webhookTotal = new client.Counter({
   labelNames: ['gateway', 'result'],
   registers: [registry],
 });
+export const paymentAnomalies = new client.Counter({
+  name: 'payment_anomalies_total',
+  help: 'Payments that need attention: unknown_order, unknown_payment, mismatch, dispute. Alert when > 0.',
+  labelNames: ['kind'],
+  registers: [registry],
+});
 export const jobsTotal = new client.Counter({
   name: 'jobs_total',
   help: 'Jobs processed by kind and outcome',

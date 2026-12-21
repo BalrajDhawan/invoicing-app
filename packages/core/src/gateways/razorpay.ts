@@ -1,6 +1,6 @@
 import { config } from '../config';
-import type { GatewayPayment, PaymentGateway } from './types';
-import { parseRazorpayEvent, paymentFromEntity, razorpaySignatureHeader, verifyRazorpaySignature } from './razorpay-format';
+import type { GatewayPayment, GatewayRefund, PaymentGateway } from './types';
+import { parseRazorpayEvent, paymentFromEntity, refundFromEntity, razorpaySignatureHeader, verifyRazorpaySignature } from './razorpay-format';
 
 /**
  * Razorpay adapter SKELETON. Not exercised end to end (no keys available for this build).
@@ -50,6 +50,19 @@ export class RazorpayGateway implements PaymentGateway {
       if (!res.ok) throw new Error(`razorpay listPayments ${res.status}`);
       const body = (await res.json()) as { items: any[] };
       out.push(...body.items.map(paymentFromEntity));
+      if (body.items.length < 100) break;
+    }
+    return out;
+  }
+
+  async listRefunds(from: Date, to: Date): Promise<GatewayRefund[]> {
+    const out: GatewayRefund[] = [];
+    for (let skip = 0; ; skip += 100) {
+      const qs = `from=${Math.floor(from.getTime() / 1000)}&to=${Math.ceil(to.getTime() / 1000)}&count=100&skip=${skip}`;
+      const res = await fetch(`${this.base}/refunds?${qs}`, { headers: { authorization: this.auth() } });
+      if (!res.ok) throw new Error(`razorpay listRefunds ${res.status}`);
+      const body = (await res.json()) as { items: any[] };
+      out.push(...body.items.map(refundFromEntity));
       if (body.items.length < 100) break;
     }
     return out;

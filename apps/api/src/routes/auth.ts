@@ -25,20 +25,44 @@ function setSessionCookie(reply: FastifyReply, token: string) {
   });
 }
 
-/** Onboarding: a sample customer and item so the first invoice takes a few taps. */
-export async function createOnboardingSamples(tx: any, businessId: string, stateCode: string) {
+/**
+ * Onboarding: two sample items so the first invoice has something to pick. No sample customer: an invoice
+ * to a fake customer would consume a real, immutable GST invoice number (and a fake phone number on WhatsApp).
+ * The first-invoice screen asks for the real customer instead.
+ */
+export async function createOnboardingSamples(tx: any, businessId: string, _stateCode: string) {
   await tx.query(
-    `INSERT INTO customers (business_id, name, phone, email, state_code, address)
-     VALUES ($1, 'Sample Customer', '9999999999', NULL, $2, 'Edit or replace me')`,
-    [businessId, stateCode],
-  );
-  await tx.query(
-    `INSERT INTO items (business_id, name, hsn, unit_price_paise, gst_rate_bp, unit) VALUES
-       ($1, 'Consulting (per hour)', '9983', 150000, 1800, 'hr'),
-       ($1, 'Sample product', '8471', 49900, 1800, 'pc')`,
+    `INSERT INTO items (business_id, name, hsn, unit_price_paise, gst_rate_bp, unit, is_sample, created_at) VALUES
+       ($1, 'Consulting (per hour)', '9983', 150000, 1800, 'hr', true, now()),
+       ($1, 'Sample product', '8471', 49900, 1800, 'pc', true, now() - interval '1 second')`,
     [businessId],
   );
 }
+
+// ---- Login throttling (per IP + email, in memory; production adds an edge rate limit) ----
+const FAILS = new Map<string, { n: number; until: number }>();
+const MAX_FAILS = 10;
+const WINDOW_MS = 15 * 60_000;
+function throttleKey(ip: string, email: string) {
+  return `${ip}|${email}`;
+}
+function checkThrottle(key: string) {
+  const f = FAILS.get(key);
+  if (f && f.n >= MAX_FAILS && f.until > Date.now()) {
+    throw new AppError(429, 'too_many_attempts', 'Too many attempts. Try again in a few minutes.', {
+      retryAfterSeconds: Math.ceil((f.until - Date.now()) / 1000),
+    });
+  }
+}
+function recordFail(key: string) {
+  const f = FAILS.get(key);
+  const now = Date.now();
+  if (!f || f.until < now) FAILS.set(key, { n: 1, until: now + WINDOW_MS });
+  else f.n++;
+  if (FAILS.size > 50_000) FAILS.clear();
+}
+// Verifying against a dummy hash when the email is unknown keeps login timing the same for both cases.
+const dummyHash = hashPassword('timing-equaliser-not-a-password');
 
 export async function authRoutes(app: FastifyInstance) {
   app.post('/signup', async (req, reply) => {
@@ -69,11 +93,16 @@ export async function authRoutes(app: FastifyInstance) {
 
   app.post('/login', async (req, reply) => {
     const input = loginSchema.parse(req.body);
+    const key = throttleKey(req.ip, input.email);
+    checkThrottle(key);
     const db = getPool();
     const user = await one<any>(db, `SELECT id, business_id, password_hash FROM users WHERE email = $1`, [input.email]);
-    if (!user || !(await verifyPassword(input.password, user.password_hash))) {
+    const ok = await verifyPassword(input.password, user ? user.password_hash : await dummyHash);
+    if (!user || !ok) {
+      recordFail(key);
       throw new AppError(401, 'invalid_credentials', 'Email or password is incorrect.');
     }
+    FAILS.delete(key);
     const token = await createSession(db, user.id, user.business_id);
     setSessionCookie(reply, token);
     return { userId: user.id, businessId: user.business_id };

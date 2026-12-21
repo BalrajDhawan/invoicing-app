@@ -40,9 +40,10 @@ const ROUTES: Record<string, (row: OutboxRow) => Parameters<typeof enqueue>[1][]
           {
             kind: 'notify.invoice_email',
             businessId: r.business_id,
-            payload: { invoiceId: r.aggregate_id },
+            payload: { invoiceId: r.aggregate_id, sendId: r.payload.sendId ?? null },
             priority: PRIORITY.interactive,
-            dedupeKey: `email:invoice:${r.aggregate_id}`,
+            // One email per explicit "send by email" request (a re-send is a new request), never two for one request.
+            dedupeKey: `email:invoice:${r.aggregate_id}:${r.payload.sendId ?? r.id}`,
           },
         ]
       : [],

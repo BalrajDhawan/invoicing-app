@@ -34,6 +34,7 @@ export const config = {
   adminToken: env('ADMIN_TOKEN', 'dev-admin-token'),
   paymentGateway: env('PAYMENT_GATEWAY', 'mock') as 'mock' | 'razorpay',
   mockWebhookSecret: env('MOCK_GATEWAY_WEBHOOK_SECRET', 'mock-webhook-secret'),
+  mockKeySecret: env('MOCK_GATEWAY_KEY_SECRET', 'mock-key-secret'),
   mockWebhookUrl: env('MOCK_GATEWAY_WEBHOOK_URL', 'http://localhost:4000/webhooks/mock'),
   razorpayKeyId: env('RAZORPAY_KEY_ID', ''),
   razorpayKeySecret: env('RAZORPAY_KEY_SECRET', ''),
@@ -48,6 +49,47 @@ export const config = {
   workerInProcess: bool('WORKER_IN_PROCESS', false),
   emailProvider: env('EMAIL_PROVIDER', 'log'),
   logLevel: env('LOG_LEVEL', 'info'),
-  secureCookies: bool('SECURE_COOKIES', false),
+  secureCookies: bool('SECURE_COOKIES', process.env.NODE_ENV === 'production'),
+  allowInsecureCookies: bool('ALLOW_INSECURE_COOKIES', false),
+  /** Which proxy hops to trust for client IPs: 'loopback' (Next.js rewrite on the same host), a hop count, or CIDRs. */
+  trustProxy: env('TRUST_PROXY', 'loopback'),
+  /** Run SQL migrations when the API/worker boots. Production sets false and runs `npm run migrate` as a pre-deploy step. */
+  runMigrations: bool('RUN_MIGRATIONS', true),
 };
+
+const DEV_DEFAULTS: Record<string, string> = {
+  SESSION_SECRET: 'dev-session-secret-change-me',
+  PUBLIC_LINK_SECRET: 'dev-public-link-secret-change-me',
+  ADMIN_TOKEN: 'dev-admin-token',
+  MOCK_GATEWAY_WEBHOOK_SECRET: 'mock-webhook-secret',
+  MOCK_GATEWAY_KEY_SECRET: 'mock-key-secret',
+};
+
+/**
+ * Refuse to start in production with a dev default or empty secret, or with non-Secure cookies
+ * (unless ALLOW_INSECURE_COOKIES=true, which docker compose on http://localhost sets explicitly).
+ */
+export function assertProductionConfig(c = config) {
+  if (c.env !== 'production') return;
+  const problems: string[] = [];
+  const values: Record<string, string> = {
+    SESSION_SECRET: c.sessionSecret,
+    PUBLIC_LINK_SECRET: c.publicLinkSecret,
+    ADMIN_TOKEN: c.adminToken,
+  };
+  if (c.paymentGateway === 'mock') {
+    values.MOCK_GATEWAY_WEBHOOK_SECRET = c.mockWebhookSecret;
+    values.MOCK_GATEWAY_KEY_SECRET = c.mockKeySecret;
+  } else {
+    values.RAZORPAY_WEBHOOK_SECRET = c.razorpayWebhookSecret;
+    values.RAZORPAY_KEY_SECRET = c.razorpayKeySecret;
+  }
+  for (const [k, v] of Object.entries(values)) {
+    if (!v || v === DEV_DEFAULTS[k] || v.length < 16) problems.push(`${k} is missing, a dev default, or shorter than 16 characters`);
+  }
+  if (!c.secureCookies && !c.allowInsecureCookies) problems.push('SECURE_COOKIES must be true in production');
+  if (problems.length) {
+    throw new Error(`Refusing to start in production:\n - ${problems.join('\n - ')}`);
+  }
+}
 export type Config = typeof config;

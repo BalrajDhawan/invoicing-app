@@ -2,7 +2,7 @@ import { buildServer } from './server';
 import { config, getPool, migrate, logger, closePool } from '@inv/core';
 
 process.env.SERVICE_NAME ??= 'api';
-await migrate(getPool(), (m) => logger.info(m));
+if (config.runMigrations) await migrate(getPool(), (m) => logger.info(m));
 const app = await buildServer();
 await app.listen({ port: config.apiPort, host: config.apiHost });
 
