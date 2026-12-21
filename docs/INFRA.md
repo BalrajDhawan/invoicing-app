@@ -88,6 +88,16 @@ flowchart TB
 - The mock gateway's routes are only mounted when `PAYMENT_GATEWAY=mock`, and its server-to-server endpoints (create
   order, list payments/refunds, refund) require its API key, as Razorpay's do.
 
+## Hosted demo: cold starts and keep-warm
+
+The demo runs on Render's free tier (`render.yaml`, deploys `main` on every push). A free instance sleeps after about
+15 minutes without traffic and takes roughly 50 seconds to wake on the next request. During the review window,
+`.github/workflows/keep-warm.yml` requests `https://parchi-6no0.onrender.com/health` every 10 minutes (and can be run
+by hand from the Actions tab). Its limits: scheduled workflows run only from the default branch and GitHub may delay
+or skip runs under load, so a cold start can still happen; GitHub disables schedules in public repositories after 60
+days without activity; Render's free plan includes 750 instance hours a month, which one always-awake service fits.
+In production none of this applies: services run on paid instances that do not sleep.
+
 ## Memory budget (single-service hosting)
 
 The Render free instance has 512 MB. Measured with the production image under `docker run -m 512m` and the Render

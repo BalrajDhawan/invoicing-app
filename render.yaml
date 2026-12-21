@@ -1,4 +1,4 @@
-# Render Blueprint: one public URL (Next.js + API + in-process worker loop in a single Docker web service)
+# Render Blueprint (deploys the main branch on every push): one public URL (Next.js + API + in-process worker loop in a single Docker web service)
 # plus Render free Postgres. Free tier sleeps when idle; production runs the worker as its own service.
 databases:
   - name: parchi-db
@@ -11,6 +11,9 @@ services:
     name: parchi
     runtime: docker
     plan: free
+    repo: https://github.com/BalrajDhawan/invoicing-app
+    branch: main
+    autoDeploy: true
     dockerfilePath: ./Dockerfile
     healthCheckPath: /api/health
     envVars:
@@ -55,7 +58,5 @@ services:
         value: mock
       - key: SEED_ON_START
         value: 'true'
-      - key: SEED_BIG_INVOICES
-        value: '300'
       - key: LOG_LEVEL
         value: info

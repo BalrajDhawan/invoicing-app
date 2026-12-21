@@ -1,0 +1,24 @@
+name: Keep demo warm
+
+# Pings the Render free-tier demo so it is less likely to be asleep during the review window.
+# Limits: GitHub runs scheduled workflows only from the default branch (main), can delay or skip runs under
+# load (10 minutes is best effort, not a guarantee), and disables schedules in public repos after 60 days without
+# repository activity. Render's free tier allows 750 instance hours a month, enough for one always-on service.
+# Remove this workflow after the review.
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: GET /health
+        run: |
+          for i in 1 2 3; do
+            if curl -fsS --max-time 90 https://parchi-6no0.onrender.com/health; then echo; exit 0; fi
+            echo "attempt $i failed, retrying"; sleep 20
+          done
+          exit 1
