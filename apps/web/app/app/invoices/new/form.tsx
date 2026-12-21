@@ -3,32 +3,25 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import useSWR from 'swr';
-import { computeInvoice, formatINR, formatRate, GST_STATES, rupeesToPaise, stateName } from '@inv/shared';
+import { computeInvoice, documentTypeFor, formatINR, formatRate, GST_STATES, rupeesToPaise, stateName } from '@inv/shared';
+import {
+  draftSummary,
+  LARGE_INVOICE_PAISE,
+  LARGE_LINE_PAISE,
+  lineAmountError,
+  priceError,
+  quantityError,
+  timeAgo,
+  type DraftData,
+  type LineState,
+} from '@/lib/drafts';
+import { GstRateSelect } from '@/components/gst-rate-select';
 import { api, ApiError, fetcher } from '@/lib/api';
 import { useDebounced, useMe } from '@/lib/hooks';
 import type { Customer, Item } from '@/lib/types';
 import { Combobox } from '@/components/combobox';
 import { Button, Card, cn, Field, Icon, Input, Select, Skeleton } from '@/components/ui';
 
-const RATE_OPTIONS = [0, 500, 1200, 1800, 2800, 4000, 300, 25];
-
-interface LineState {
-  key: string;
-  itemId: string | null;
-  description: string;
-  hsn: string | null;
-  quantity: string;
-  price: string; // rupees, as typed
-  gstRateBp: number;
-}
-
-interface DraftData {
-  customer: Customer | null;
-  lines: LineState[];
-  notes: string;
-  issueDate: string;
-  dueDate: string;
-}
 
 const uid = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : String(Math.random()).slice(2));
 const today = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
@@ -63,22 +56,6 @@ function localDrafts(): Array<{ id: string } & LocalDraft> {
     }
   } catch {}
   return out;
-}
-export function draftSummary(d: DraftData) {
-  const total = d.lines.reduce((acc, l) => {
-    const p = rupeesToPaise(l.price);
-    const q = Number(l.quantity);
-    return p !== null && q > 0 ? acc + Math.round(q * p * (1 + l.gstRateBp / 10000)) : acc;
-  }, 0);
-  const items = d.lines.filter((l) => l.description.trim()).length;
-  return { customer: d.customer?.name ?? 'No customer yet', items, total };
-}
-export function timeAgo(ts: number | string) {
-  const s = Math.max(0, Math.round((Date.now() - new Date(ts).getTime()) / 1000));
-  if (s < 60) return 'just now';
-  if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
-  return `${Math.round(s / 86400)} d ago`;
 }
 const emptyLine = (rate: number): LineState => ({ key: uid(), itemId: null, description: '', hsn: null, quantity: '1', price: '', gstRateBp: rate });
 
@@ -214,15 +191,25 @@ export function CreateInvoiceForm() {
       })),
     [lines],
   );
+  const docType = documentTypeFor(me?.business.gstin);
+  const billOfSupply = docType === 'bill_of_supply';
+  // Only lines with a valid quantity and price are totalled; the totals card says how many are left out.
+  const lineOk = lines.map((l) => !quantityError(l.quantity) && !priceError(l.price) && !lineAmountError(l.quantity, l.price));
+  const lineOkKey = lineOk.join(',');
+  const skippedLines = lines.filter((l, i) => !lineOk[i] && (l.description.trim() || l.price.trim())).length;
   const totals = useMemo(() => {
     if (!me) return null;
-    const valid = parsedLines.filter((l) => l.quantity > 0 && Number.isFinite(l.unitPricePaise));
+    const ok = lineOkKey.split(',');
+    const valid = parsedLines.filter((_, i) => ok[i] === 'true');
     try {
-      return computeInvoice(valid.length ? valid : [], me.business.stateCode, customer?.stateCode ?? null);
+      return computeInvoice(valid, me.business.stateCode, customer?.stateCode ?? null, docType);
     } catch {
       return null;
     }
-  }, [parsedLines, me, customer]);
+  }, [parsedLines, me, customer, docType, lineOkKey]);
+  const [confirmLarge, setConfirmLarge] = useState<string | null>(null);
+  const largeConfirmed = useRef(false);
+  const confirmRef = useRef<HTMLDivElement>(null);
 
   const payload = useMemo(
     () => ({
@@ -238,6 +225,8 @@ export function CreateInvoiceForm() {
   // A new body needs a new idempotency key; retries of the same body reuse it.
   useEffect(() => {
     idemKey.current = null;
+    largeConfirmed.current = false;
+    setConfirmLarge(null);
   }, [payloadJson]);
 
   // ---- autosave draft (debounced) ----
@@ -277,9 +266,10 @@ export function CreateInvoiceForm() {
     }
     lines.forEach((l, i) => {
       if (!l.description.trim()) e[`line${i}.description`] = 'Item name is required';
-      const q = Number(l.quantity);
-      if (!(q >= 0.001) || Math.abs(q * 1000 - Math.round(q * 1000)) > 1e-6) e[`line${i}.quantity`] = 'Enter a quantity (up to 3 decimals)';
-      if (rupeesToPaise(l.price) === null) e[`line${i}.price`] = 'Enter a price, e.g. 450 or 99.50';
+      const q = quantityError(l.quantity);
+      if (q) e[`line${i}.quantity`] = q;
+      const p = priceError(l.price) ?? lineAmountError(l.quantity, l.price);
+      if (p) e[`line${i}.price`] = p;
     });
     if (dueDate && dueDate < issueDate) e.dueDate = 'Due date cannot be before the invoice date';
     return e;
@@ -311,6 +301,23 @@ export function CreateInvoiceForm() {
       setFocusErrors((n) => n + 1);
       return;
     }
+    // Unusually large amounts need an explicit "yes" (typo protection: 4500000 instead of 4500).
+    if (!largeConfirmed.current && totals) {
+      const bigLine = totals.lines.find((l) => l.totalPaise >= LARGE_LINE_PAISE);
+      if (bigLine || totals.totalPaise >= LARGE_INVOICE_PAISE) {
+        setConfirmLarge(
+          bigLine
+            ? `${formatINR(bigLine.totalPaise)} for "${bigLine.description}" is unusually large for one line.`
+            : `${formatINR(totals.totalPaise)} is unusually large for one invoice.`,
+        );
+        setTimeout(() => {
+          confirmRef.current?.scrollIntoView({ block: 'center' });
+          confirmRef.current?.focus({ preventScroll: true });
+        }, 0);
+        return;
+      }
+    }
+    setConfirmLarge(null);
     if (!idemKey.current) idemKey.current = uid();
     setSubmitting('creating');
     const formElapsedMs = Math.max(0, Math.round(performance.now() - openedAt.current));
@@ -371,7 +378,7 @@ export function CreateInvoiceForm() {
               return (
                 <li key={d.id} className="flex items-center justify-between gap-3 py-2 text-sm">
                   <div className="min-w-0">
-                    <div className="truncate font-medium">{sum.customer}</div>
+                    <div className="truncate font-medium">{sum.title}</div>
                     <div className="text-xs text-zinc-500">
                       {sum.items} item{sum.items === 1 ? '' : 's'} · <span className="tabular">{formatINR(sum.total)}</span> · {timeAgo(d.updatedAt)}
                     </div>
@@ -380,7 +387,7 @@ export function CreateInvoiceForm() {
                     <Button size="sm" variant="secondary" onClick={() => resumeDraft(d)}>
                       Resume
                     </Button>
-                    <Button size="sm" variant="ghost" onClick={() => discardDraft(d.id)} aria-label={`Discard draft for ${sum.customer}`}>
+                    <Button size="sm" variant="ghost" onClick={() => discardDraft(d.id)} aria-label={`Discard draft: ${sum.title}`}>
                       Discard
                     </Button>
                   </div>
@@ -413,14 +420,25 @@ export function CreateInvoiceForm() {
         </Card>
 
         <Card className="p-4">
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-sm font-semibold">Items</h2>
-            {customer && (
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold">
+              Items{!billOfSupply && <span className="font-normal text-zinc-500"> · prices exclude GST</span>}
+            </h2>
+            {customer && !billOfSupply && (
               <span className="text-xs text-zinc-500">
                 {interState ? `IGST · supply to ${stateName(customer.stateCode)}` : 'CGST + SGST · same state'}
               </span>
             )}
           </div>
+          {billOfSupply && (
+            <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 ring-1 ring-amber-200" role="note">
+              You haven&rsquo;t added a GSTIN, so this is a Bill of Supply without GST.{' '}
+              <Link href="/app/settings" className="font-medium underline">
+                Add GSTIN in Settings
+              </Link>{' '}
+              to charge GST.
+            </p>
+          )}
           <ol className="space-y-4">
             {lines.map((l, i) => (
               <LineRow
@@ -429,6 +447,7 @@ export function CreateInvoiceForm() {
                 line={l}
                 errors={errors}
                 canRemove={lines.length > 1}
+                billOfSupply={billOfSupply}
                 onChange={(patch) => updateLine(l.key, patch)}
                 onRemove={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}
               />
@@ -466,7 +485,40 @@ export function CreateInvoiceForm() {
           )}
         </Card>
 
-        {totals && <TotalsCard totals={totals} />}
+        {totals && <TotalsCard totals={totals} skippedLines={skippedLines} />}
+
+        {confirmLarge && (
+          <div
+            ref={confirmRef}
+            tabIndex={-1}
+            role="alertdialog"
+            aria-labelledby="large-title"
+            aria-describedby="large-desc"
+            className="rounded-xl bg-amber-50 p-4 text-sm text-amber-950 ring-1 ring-amber-300 focus:outline-2 focus:outline-amber-500"
+          >
+            <p id="large-title" className="font-semibold">
+              Are you sure?
+            </p>
+            <p id="large-desc" className="mt-1">
+              {confirmLarge} Please check the quantity and price before creating the invoice.
+            </p>
+            <div className="mt-3 flex gap-2">
+              <Button
+                size="sm"
+                onClick={() => {
+                  largeConfirmed.current = true;
+                  setConfirmLarge(null);
+                  void submit();
+                }}
+              >
+                Yes, create it
+              </Button>
+              <Button size="sm" variant="secondary" onClick={() => setConfirmLarge(null)}>
+                Go back and check
+              </Button>
+            </div>
+          </div>
+        )}
 
         {Object.values(errors).some(Boolean) && (
           <div
@@ -514,7 +566,14 @@ export function CreateInvoiceForm() {
       {/* Mobile sticky action bar */}
       <div className="fixed inset-x-0 bottom-0 z-30 border-t border-zinc-200 bg-white px-4 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pt-3 md:hidden">
         <div className="mb-2 flex items-baseline justify-between">
-          <span className="text-sm text-zinc-500">Total</span>
+          <span className="text-sm text-zinc-500">
+            Total
+            {skippedLines > 0 && (
+              <span className="ml-1 text-red-700">
+                · {skippedLines} item{skippedLines === 1 ? '' : 's'} to fix
+              </span>
+            )}
+          </span>
           <span className="tabular text-lg font-semibold">{formatINR(totals?.totalPaise ?? 0)}</span>
         </div>
         <Button size="lg" className="w-full" onClick={submit} loading={!!submitting}>
@@ -534,10 +593,23 @@ function DraftIndicator({ state }: { state: 'idle' | 'saving' | 'saved' | 'offli
   );
 }
 
-function TotalsCard({ totals }: { totals: ReturnType<typeof computeInvoice> }) {
+function TotalsCard({ totals, skippedLines }: { totals: ReturnType<typeof computeInvoice>; skippedLines: number }) {
+  const bos = totals.documentType === 'bill_of_supply';
   return (
     <Card className="p-4">
+      {skippedLines > 0 && (
+        <p className="mb-2 text-sm text-red-700" role="status">
+          {skippedLines} item{skippedLines === 1 ? ' has' : 's have'} a quantity or price to fix and {skippedLines === 1 ? "isn't" : "aren't"} counted below.
+        </p>
+      )}
       <dl className="space-y-1.5 text-sm">
+        {bos ? (
+          <div className="flex justify-between text-zinc-600">
+            <dt>Bill of Supply</dt>
+            <dd>No GST charged</dd>
+          </div>
+        ) : (
+          <>
         <div className="flex justify-between text-zinc-600">
           <dt>Taxable value</dt>
           <dd className="tabular">{formatINR(totals.subtotalPaise)}</dd>
@@ -558,6 +630,8 @@ function TotalsCard({ totals }: { totals: ReturnType<typeof computeInvoice> }) {
             <dt>IGST</dt>
             <dd className="tabular">{formatINR(totals.igstPaise)}</dd>
           </div>
+        )}
+          </>
         )}
         <div className="flex justify-between border-t border-zinc-200 pt-2 text-base font-semibold">
           <dt>Total</dt>
@@ -740,6 +814,7 @@ function LineRow({
   line,
   errors,
   canRemove,
+  billOfSupply,
   onChange,
   onRemove,
 }: {
@@ -747,6 +822,7 @@ function LineRow({
   line: LineState;
   errors: Record<string, string>;
   canRemove: boolean;
+  billOfSupply: boolean;
   onChange: (p: Partial<LineState>) => void;
   onRemove: () => void;
 }) {
@@ -757,8 +833,11 @@ function LineRow({
   });
   const qty = Number(line.quantity);
   const price = rupeesToPaise(line.price);
-  const lineTotal = qty > 0 && price !== null ? Math.round(qty * price) : null;
-  const e = (k: string) => errors[`line${index}.${k}`];
+  // Errors shown while typing (once the field has a value) and on submit.
+  const liveQty = line.quantity.trim() ? quantityError(line.quantity) : null;
+  const livePrice = line.price.trim() ? (priceError(line.price) ?? lineAmountError(line.quantity, line.price)) : null;
+  const lineTotal = !liveQty && !livePrice && price !== null && qty > 0 ? Math.round(qty * price) : null;
+  const e = (k: string) => (k === 'quantity' ? liveQty : k === 'price' ? livePrice : null) ?? errors[`line${index}.${k}`];
   const pickItem = useCallback(
     (it: Item) => onChange({ itemId: it.id, description: it.name, hsn: it.hsn, price: paiseToRupeesInput(it.unitPricePaise), gstRateBp: it.gstRateBp }),
     [onChange],
@@ -798,9 +877,9 @@ function LineRow({
           </button>
         )}
       </div>
-      <div className="mt-2 grid grid-cols-[4.5rem_1fr_5.5rem] gap-2">
+      <div className={cn('mt-2 grid items-start gap-2', billOfSupply ? 'grid-cols-[4.5rem_1fr]' : 'grid-cols-[4.5rem_1fr_5.5rem]')}>
         <div>
-          <label htmlFor={`qty-${line.key}`} className="mb-0.5 block text-xs text-zinc-500">
+          <label htmlFor={`qty-${line.key}`} className="mb-0.5 block h-4 text-xs text-zinc-500">
             Qty
           </label>
           <Input
@@ -819,8 +898,8 @@ function LineRow({
           )}
         </div>
         <div>
-          <label htmlFor={`price-${line.key}`} className="mb-0.5 block text-xs text-zinc-500">
-            Price (₹, before tax)
+          <label htmlFor={`price-${line.key}`} className="mb-0.5 block h-4 whitespace-nowrap text-xs text-zinc-500">
+            Price ₹{!billOfSupply && <span className="sr-only"> (excl. GST)</span>}
           </label>
           <Input
             id={`price-${line.key}`}
@@ -838,18 +917,14 @@ function LineRow({
             </p>
           )}
         </div>
-        <div>
-          <label htmlFor={`gst-${line.key}`} className="mb-0.5 block text-xs text-zinc-500">
-            GST
-          </label>
-          <Select id={`gst-${line.key}`} value={line.gstRateBp} onChange={(ev) => onChange({ gstRateBp: Number(ev.target.value) })}>
-            {RATE_OPTIONS.map((r) => (
-              <option key={r} value={r}>
-                {formatRate(r)}
-              </option>
-            ))}
-          </Select>
-        </div>
+        {!billOfSupply && (
+          <div>
+            <label htmlFor={`gst-${line.key}`} className="mb-0.5 block h-4 text-xs text-zinc-500">
+              GST
+            </label>
+            <GstRateSelect id={`gst-${line.key}`} value={line.gstRateBp} onChange={(ev) => onChange({ gstRateBp: Number(ev.target.value) })} />
+          </div>
+        )}
       </div>
       <div className="mt-2 flex items-end justify-between gap-3">
         <div className="w-32">
@@ -867,7 +942,9 @@ function LineRow({
           />
         </div>
       <div className={cn('text-right text-xs text-zinc-500', lineTotal === null && 'invisible')}>
-        <span className="tabular">{lineTotal !== null ? `${formatINR(lineTotal)} + ${formatRate(line.gstRateBp)} GST` : '-'}</span>
+        <span className="tabular">
+          {lineTotal !== null ? (billOfSupply ? formatINR(lineTotal) : `${formatINR(lineTotal)} + ${formatRate(line.gstRateBp)} GST`) : '-'}
+        </span>
       </div>
       </div>
     </li>
