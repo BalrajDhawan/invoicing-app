@@ -27,6 +27,8 @@ async function main() {
     locale: 'en-IN',
     recordVideo: { dir: VID_TMP, size: { width: 390, height: 844 } },
   });
+  // wa.me never leaves the sandbox: the WhatsApp tap opens a stub page in a popup.
+  await context.route('https://wa.me/**', (r: any) => r.fulfill({ contentType: 'text/html', body: '<html><body style="font-family:sans-serif;padding:24px">WhatsApp (stubbed in the demo)</body></html>' }));
   const page = await context.newPage();
   const shot = (name: string) => page.screenshot({ path: `${OUT}/${name}.png` });
   const timings: Record<string, number | string> = {};
@@ -40,15 +42,15 @@ async function main() {
   await shot('01-signup');
   await page.getByRole('button', { name: 'Create account' }).click();
 
-  // 2. Create & send (onboarding prefills a sample customer and item)
+  // 2. Create (onboarding fills a sample item; the customer must be real, so it is added inline)
   await page.waitForURL(/\/app\/invoices\/new/);
   await page.getByRole('heading', { name: 'New invoice' }).waitFor();
   const formOpenedAt = Date.now();
-  await page.getByText('Sample Customer', { exact: true }).waitFor();
+  await page.getByRole('combobox', { name: 'Item 1' }).waitFor();
+  await page.waitForTimeout(300);
   await shot('02-new-invoice-prefilled');
 
-  // Replace the sample customer with a new inter-state customer (shows inline create + IGST)
-  await page.getByRole('button', { name: 'Change' }).click();
+  // A new inter-state customer (shows inline create + IGST)
   await page.getByRole('combobox', { name: 'Customer' }).pressSequentially('राहुल ट्रेडर्स', { delay: TYPE_DELAY });
   await page.getByRole('option', { name: /Add new customer/ }).click();
   await page.getByLabel('WhatsApp number').pressSequentially('9876543210', { delay: TYPE_DELAY });
@@ -63,16 +65,21 @@ async function main() {
   await page.getByLabel('Price (₹, before tax)').nth(1).pressSequentially('649', { delay: TYPE_DELAY });
   await page.getByLabel('GST').nth(1).selectOption('500');
   await shot('03-new-invoice-filled');
-  await page.getByRole('button', { name: 'Create & send' }).last().click();
+  await page.getByRole('button', { name: 'Create invoice' }).last().click();
 
-  // 3. Share panel
-  await page.waitForURL(/\/app\/invoices\/[0-9a-f-]+\?sent=1/);
-  await page.getByText('Invoice ready to share').waitFor();
-  timings.scriptedCreateToShareMs = Date.now() - formOpenedAt;
-  const banner = await page.getByText(/created and sent in/).textContent();
-  timings.serverMeasured = banner?.match(/sent in (\d+)s/)?.[1] + 's';
-  await page.waitForTimeout(600);
-  await shot('04-invoice-sent-share');
+  // 3. Created (status "Not sent") -> tap WhatsApp -> Sent
+  await page.waitForURL(/\/app\/invoices\/[0-9a-f-]+\?created=1/);
+  await page.getByText(/created\. Now send it/).waitFor();
+  await page.waitForTimeout(400);
+  await shot('04-invoice-created-share');
+  const popup = page.waitForEvent('popup');
+  await page.getByRole('link', { name: 'WhatsApp' }).click();
+  await (await popup).close();
+  const banner = await page.getByText(/^Sent · \d+s from opening the form$/).textContent();
+  timings.scriptedOpenToShareTapMs = Date.now() - formOpenedAt;
+  timings.serverMeasured = banner?.match(/(\d+)s from/)?.[1] + 's';
+  await page.waitForTimeout(400);
+  await shot('04b-invoice-sent');
   await page.getByText('Download PDF').waitFor({ timeout: 30_000 });
   await shot('05-invoice-pdf-ready');
   const invoiceUrl = page.url().split('?')[0];

@@ -27,6 +27,31 @@ Each entry says what the directive or constraint is, what it blocks or forces, w
 - **Not done:** numbering at "send" time instead of create (would let drafts be numbered lazily) — drafts already
   live in a separate unnumbered table, so it isn't needed.
 
+## 3a. "Sent" means shared, not created
+
+- The first version called `/send` straight after create, so an invoice showed "Sent · created and sent in 7s" before
+  the owner had shared it. Now create leaves it `issued` ("Not sent"); it becomes `sent` only when the owner taps
+  WhatsApp, Copy link or Email. Time-to-send = the client's **monotonic** form duration (`performance.now()`, dropped
+  if over 30 minutes) + `sent_at - created_at` on the **server** clock, recorded on the first share only. A wrong
+  phone clock can no longer corrupt it. Cost: a WhatsApp tap is recorded when the link is opened, not when the message
+  is actually sent inside WhatsApp (which we cannot observe).
+
+## 3b. Invoice dates are constrained
+
+- Invoice dates must be in the current financial year, not in the future (1 day tolerance), and not earlier than the
+  previous invoice in the series (checked under the counter lock), so numbers follow date order and nobody can open a
+  past or future FY series. Cost: a back-dated invoice for last FY in the first days of April is refused; a
+  configurable grace window (e.g. until the GSTR-1 due date) would be the fix, not built.
+
+## 3c. No sample customer; cancellation by credit note
+
+- Onboarding used to create a "Sample Customer" (with a valid-looking phone number) and prefill it, so the first
+  "Create" issued a real, immutable GST number to a fake customer. Now signup creates only sample items; the first
+  invoice must go to a real customer (added inline), and any customer flagged `is_sample` is rejected by the API.
+- Issued invoices still cannot be edited or deleted (trigger now also blocks DELETE and covers every tax and identity
+  column). **Cancel** issues a credit note for the full amount in its own gapless series (`CN/26-27/000001`) and marks
+  the invoice `void`; allowed only when no payment was received (refund first). Partial credit notes are not built.
+
 ## 3. "Paid only when payment is confirmed" vs a fast, reassuring UI
 
 - **Chosen:** `paid` / `partially_paid` are set only by `recordCapturedPayment`, which is called from a webhook whose
@@ -34,8 +59,18 @@ Each entry says what the directive or constraint is, what it blocks or forces, w
   never counts. Returning from checkout shows "Confirming your payment with the bank…" and polls; it does not show "Paid".
 - **Cost:** the customer may wait a second or two after paying before "Paid" appears (about 1.8 s in the recorded demo
   walkthrough). If a webhook is lost, the invoice stays unpaid until the next reconciliation run (every 5 minutes in the
-  worker). Cash / offline payments marked by the shop owner are not built; they would be a separate, clearly labelled
+  worker); the public page keeps polling and tells the customer not to pay again instead of offering Pay a second time. Cash / offline payments marked by the shop owner are not built; they would be a separate, clearly labelled
   "marked paid by you" source, not the gateway path.
+- **Payments we cannot match are never swallowed.** Our `payment_orders` row is written before the gateway call and
+  its id travels in the order's notes/receipt; a payment for an order whose id we never stored is matched by the
+  signed `orderRef`/`invoiceId` notes. If it still cannot be matched, the webhook answers **503 and the event is not
+  marked consumed**, so the gateway retries, and `payment_anomalies_total{kind="unknown_order"}` fires an alert.
+- **Wrong currency or a payment whose notes point at another invoice** (or arrives for a cancelled invoice) is stored
+  as `status = mismatch` with a reason, never added to the invoice, and alerts. **Refunds** (`refund.processed`) and
+  **lost disputes** reduce `amount_paid` through the same locked path, so "paid" can go back to "partially paid" or
+  "sent". A refund that arrives before its capture is retried (503) until the capture is recorded.
+- **Reconciliation** keeps a watermark that advances only after a successful run and always re-covers the last 15
+  minutes, plus a daily 7-day sweep, so an outage of any length is caught up; a failed scheduled run retries in 30 s.
 - **Duplicates:** `payment_events UNIQUE(gateway, event_id)` makes redelivery a no-op; `payments UNIQUE(gateway,
   gateway_payment_id)` covers different events about the same payment (`payment.captured` and `order.paid`) and
   reconciliation. The brief says `UNIQUE(gateway_payment_id)`; the gateway is included in the key so a second gateway
@@ -69,10 +104,14 @@ Each entry says what the directive or constraint is, what it blocks or forces, w
 ## 6. PDF library (pdfkit) instead of headless Chrome — and the Devanagari result
 
 - **Chosen:** pdfkit with embedded Noto Sans and Noto Sans Devanagari (OFL, in `packages/shared/fonts`), rendered in
-  worker threads, never on the API event loop.
-- **Measured:** about 80 ms per invoice per thread for typical invoices in the load demo (p50 77 ms, p95 136 ms in the
-  recorded run, with 3 threads sharing 4 vCPUs with everything else); about 100 ms for the Devanagari-heavy sample
-  (`npm run pdf:check`). Memory per thread is tens of MB, vs a few hundred MB per Chrome page.
+  worker threads (with a 20 s render timeout and automatic thread replacement), never on the API event loop.
+- **Measured, same machine and content** (`scripts/chrome-pdf-bench.ts`, `docs/load-results/pdf-bench.json`):
+  pdfkit p50 ~91 ms per invoice; **warm** Chromium (browser reused, new page per invoice) p50 ~50 ms, with the
+  browser tree at ~600 MB PSS. **So the library is not faster per render than a warm browser** for a simple invoice;
+  an earlier version of the docs claimed ~25x on the basis of typical published Chrome figures, and that claim was
+  wrong. The library wins on memory (tens of MB per thread vs ~600 MB per warm browser), image size, and having no
+  browser processes to pool, supervise and restart. In the 512 MB container test the whole app (web + API +
+  in-process worker with one PDF thread) peaked at ~241 MiB; a warm Chromium would not fit alongside it.
 - **Devanagari shaping — honest result:** checked visually at 300 dpi (`docs/pdf-check/sample-1.png`). pdfkit (via
   fontkit's OpenType shaping) renders correctly: reph (शर्मा), the i-matra reordering (किराना, प्रिंटिंग), conjuncts
   (शुद्ध, क्षत्रिय, श्री, कृष्ण) and anusvara. The ₹ sign renders from Noto Sans.

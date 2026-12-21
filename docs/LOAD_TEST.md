@@ -21,8 +21,12 @@ The case asks for "500 invoices created at once while the app stays usable and n
 4. Verify in the database (not from HTTP responses): invoice count, unique numbers, gapless sequence per business,
    payments recorded vs unique captured payments in the gateway's own books, no duplicate gateway payment ids,
    every invoice's `amount_paid` equals the sum of its payments and its status matches, all PDFs ready, max PDF latency.
+5. **"App stays usable" is asserted, not just reported:** read p95 during the burst < 500 ms with zero errors,
+   small businesses' create p95 < 2 s, and small businesses' max PDF latency < 10 s while the big one has a
+   480-PDF backlog (fairness). The final run was on a freshly created database, so reconciliation "checked" counts
+   only this run's 220 payments.
 
-The script exits non-zero if any check fails. It writes `docs/load-results/latest.json` and rewrites the results
+The script exits non-zero if any of its 17 checks fails. It writes `docs/load-results/latest.json` and rewrites the results
 block below. Nothing in that block is edited by hand.
 
 ## How to run
@@ -62,7 +66,7 @@ this build, so no k6 numbers are reported.
 ## Results
 
 <!-- RESULTS:START -->
-### Latest run: 2026-12-21T04:24:43.401Z
+### Latest run: 2026-12-21T05:29:36.703Z
 
 Machine: 4 vCPU (Intel(R) Xeon(R) Processor @ 2.10GHz), 15.7 GB RAM, linux 6.18.44-fc-v3140, Node v22.23.5.
 Postgres 16 on the same machine. API, worker, Postgres and the load generator all share these 4 vCPUs.
@@ -70,28 +74,28 @@ Config: PDF threads 3, worker slots 8, API write pool 20, per-tenant create conc
 
 | Measure | Result |
 |---|---|
-| Phase 0: 480 creates for one business, nothing else running (no webhooks/readers) | 2405 ms (199.6 creates/s), latency p50 1436.1 ms, p95 2298.1 ms |
+| Phase 0: 480 creates for one business, nothing else running (no webhooks/readers) | 2392 ms (200.7 creates/s), latency p50 1372 ms, p95 2260.9 ms |
 | Main burst: invoices created at once | 500 (big tenant 480, small tenants 4 x 5) + 60 concurrent duplicate retries |
-| Burst wall time | 5061 ms (98.8 creates/s) |
-| Create latency (client side) | p50 4070.4 ms, p95 4890.1 ms, max 4986.9 ms |
-| Create latency, big tenant (480 creates queued for one business) | p50 4092.1 ms, p95 4891.6 ms |
-| Create latency, small tenants during the same burst | p50 189.1 ms, p95 202.3 ms, max 202.4 ms |
+| Burst wall time | 5749 ms (87 creates/s) |
+| Create latency (client side) | p50 4486.9 ms, p95 5555.7 ms, max 5697.9 ms |
+| Create latency, big tenant (480 creates queued for one business) | p50 4522.2 ms, p95 5567.2 ms |
+| Create latency, small tenants during the same burst | p50 231 ms, p95 283.4 ms, max 283.5 ms |
 | HTTP status of the 500 creates | {"201":500} |
-| Read latency before burst (GET /invoices, /dashboard) | p50 3.8 ms, p95 5.6 ms |
-| Read latency during burst (991 requests, 4 readers) | p50 6.3 ms, p95 48.5 ms, max 137 ms, errors 0 |
+| Read latency before burst (GET /invoices, /dashboard) | p50 3.5 ms, p95 5.4 ms |
+| Read latency during burst (1067 requests, 4 readers) | p50 6.9 ms, p95 46 ms, max 145.4 ms, errors 0 |
 | Webhook deliveries (incl. duplicates, shuffled) | 1480 from the mock gateway + 1480 extra replays |
 | Payments recorded vs unique gateway payments | 220 vs 220 |
 | Payment sources | reconciliation: 20, webhook: 200 |
-| PDF queue drained (from burst start) | 15.48 s |
-| PDF latency, created -> stored | p50 4.87 s, p95 9.92 s, max 10.48 s (target 30 s) |
-| PDF latency, small tenants (fairness) | p50 0.71 s, max 1.2 s (big tenant max 10.48 s) |
-| PDF render time per invoice (worker thread) | p50 77 ms, p95 136 ms |
+| PDF queue drained (from burst start) | 16.69 s |
+| PDF latency, created -> stored | p50 5.28 s, p95 10.41 s, max 10.97 s (target 30 s) |
+| PDF latency, small tenants (fairness) | p50 0.59 s, max 1.16 s (big tenant max 10.97 s) |
+| PDF render time per invoice (worker thread) | p50 83 ms, p95 141 ms |
 
 Checks:
 
 - PASS `invoicesCreated`: `{"expected":500,"actual":500,"ok":true}`
 - PASS `uniqueInvoiceNumbers`: `{"expected":500,"actual":500,"ok":true}`
-- PASS `gaplessPerBusiness`: `{"ok":true,"detail":[{"n":5,"seq":"1..5"},{"n":5,"seq":"1..5"},{"n":5,"seq":"1..5"},{"n":480,"seq":"1..480"},{"n":5,"seq":"1..5"}]}`
+- PASS `gaplessPerBusiness`: `{"ok":true,"detail":[{"n":5,"seq":"1..5"},{"n":5,"seq":"1..5"},{"n":5,"seq":"1..5"},{"n":5,"seq":"1..5"},{"n":480,"seq":"1..480"}]}`
 - PASS `invoiceNumberMaxLength`: `{"expected":"<= 16","actual":16,"ok":true}`
 - PASS `concurrentRetriesReturnedOriginal`: `{"ok":true,"replayedHeader":60,"of":60}`
 - PASS `lateRetriesReturnedOriginal`: `{"ok":true,"of":10}`
@@ -99,10 +103,13 @@ Checks:
 - PASS `paymentsRecordedEqualsUniqueGatewayPayments`: `{"recorded":220,"uniqueGatewayPayments":220,"ok":true}`
 - PASS `noPaymentRecordedTwice`: `{"duplicateGatewayPaymentIds":0,"ok":true}`
 - PASS `invoiceTotalsConsistentWithPayments`: `{"inconsistentInvoices":0,"ok":true}`
-- PASS `reconciliationRecoveredDroppedWebhooks`: `{"dropped":20,"firstRun":{"checked":883,"recorded":20,"duplicate":863,"unknownOrder":0,"notCaptured":0},"secondRun":{"checked":883,"recorded":0,"duplicate":883,"unknownOrder":0,"notCaptured":0},"ok":true}`
+- PASS `reconciliationRecoveredDroppedWebhooks`: `{"dropped":20,"firstRun":{"checked":220,"recorded":20,"duplicate":200,"unknownOrder":0,"notCaptured":0,"mismatch":0,"refundsChecked":0,"refundsRecorded":0},"secondRun":{"checked":220,"recorded":0,"duplicate":220,"unknownOrder":0,"notCaptured":0,"mismatch":0,"refundsChecked":0,"refundsRecorded":0},"ok":true}`
 - PASS `allPdfsReady`: `{"ready":500,"of":500,"ok":true}`
-- PASS `maxPdfLatencyUnder30s`: `{"maxSeconds":10.48,"targetSeconds":30,"ok":true}`
+- PASS `maxPdfLatencyUnder30s`: `{"maxSeconds":10.97,"targetSeconds":30,"ok":true}`
 - PASS `paymentFlowErrors`: `{"failures":0,"ok":true}`
+- PASS `readsStayFastDuringBurst`: `{"p95Ms":46,"maxAllowedMs":500,"errors":0,"ok":true}`
+- PASS `smallTenantCreatesNotBlocked`: `{"p95Ms":283.4,"maxAllowedMs":2000,"ok":true}`
+- PASS `smallTenantPdfsNotStarved`: `{"maxSeconds":1.16,"maxAllowedSeconds":10,"ok":true}`
 
 **All checks passed.** Raw output: [`docs/load-results/latest.json`](load-results/latest.json).
 <!-- RESULTS:END -->

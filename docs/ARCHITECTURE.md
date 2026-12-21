@@ -164,9 +164,16 @@ sequenceDiagram
   RC->>P: same recordCapturedPayment() per captured payment → recovers lost webhooks, never double counts
 ```
 
-Invoice state machine: `draft` (separate unnumbered table) → `issued` → `sent` → `partially_paid` → `paid`;
-`overdue` is derived (due date passed and not fully paid). Only `recordCapturedPayment` moves an invoice into
-`partially_paid`/`paid`. Issued invoices are immutable (DB trigger); corrections are credit notes (documented).
+Invoice state machine: `draft` (separate unnumbered table) → `issued` (created, "Not sent") → `sent` (owner shared
+it) → `partially_paid` → `paid`; `overdue` is derived (due date passed and not fully paid); `void` = cancelled with a
+credit note (only when nothing was paid). Only `recordCapturedPayment` moves an invoice up to `partially_paid`/`paid`,
+and only `recordRefund` (refunds, lost disputes) moves it back down. Issued invoices are immutable: a DB trigger blocks
+UPDATE of identity, date and tax columns, and DELETE.
+
+Payment edge cases: an order is stored (status `creating`) **before** the gateway call and its id is sent in the order
+notes; a payment whose order id we never stored is matched by those signed notes; an unmatched payment or refund gets a
+**503 without consuming the event**, so the gateway retries. Wrong currency / mismatched notes / cancelled invoice →
+stored as `mismatch`, not applied, alert. Reconciliation runs from a watermark that only advances on success.
 
 ## Flow 3: scheduled jobs
 
@@ -281,22 +288,24 @@ All app routes need the session cookie and are scoped by the session's `business
 | `POST /invoices/:id/send` | Mark sent, return public + WhatsApp links, queue email; records time-to-send |
 | `GET /invoices/:id/pdf` | PDF (202 while preparing), never plan-gated |
 | `POST /invoices/:id/pdf/retry` | Retry a failed PDF |
+| `POST /invoices/:id/cancel` | Cancel with a credit note (own gapless series); 409 if any payment was received |
 | `GET /invoices/export.csv` | Export, always available |
 | `GET /dashboard`, `GET /activation` | Dashboard numbers; this business's activation events |
 | `GET /public/invoices/:token` | Public invoice data (signed token) |
 | `GET /public/invoices/:token/status`, `/pdf` | Status poll after paying; PDF |
 | `POST /public/invoices/:token/checkout` | Create gateway order for the amount due |
 | `POST /webhooks/mock`, `POST /webhooks/razorpay` | Signed gateway webhooks |
-| `POST /mock-gateway/v1/orders`, `GET …/orders/:id`, `POST …/orders/:id/pay`, `GET …/payments` | **Mock gateway** (test only) |
+| `POST /mock-gateway/v1/orders`, `GET …/orders/:id`, `POST …/orders/:id/pay`, `GET …/payments`, `POST …/payments/:id/refund`, `GET …/refunds` | **Mock gateway** (test only; mounted only when `PAYMENT_GATEWAY=mock`; server-to-server calls need its API key) |
 | `POST /admin/plans/:code/versions` | Schedule a price/limit change (422 unless ≥ 30 days' notice) |
-| `POST /admin/reconcile`, `POST /admin/businesses/:id/plan` | Operator tools |
-| `GET /health`, `GET /metrics`, `GET /ops/queue` | Health, Prometheus metrics, queue/PDF/outbox status |
+| `POST /admin/reconcile`, `POST /admin/jobs/requeue`, `POST /admin/businesses/:id/plan` | Operator tools (internal network only) |
+| `GET /health`, `GET /metrics`, `GET /ops/queue` | Health (public), Prometheus metrics and queue status (internal only) |
 
 ## Observability (built)
 
 - Structured JSON logs (pino) with service name; invoice send logs `createToSendMs`.
 - `GET /metrics` on the API and on the worker (port 9464, `WORKER_METRICS_PORT`) (Prometheus): `invoice_create_seconds`, `http_request_seconds{route,status}`, `pdf_render_seconds`,
   `pdf_ready_seconds` (created → stored), `queue_depth{kind}`, `queue_oldest_job_seconds{kind}`, `queue_dead_jobs{kind}`,
-  `payment_webhooks_total{gateway,result}` (incl. `bad_signature`), `jobs_total{kind,outcome}`, Node process metrics.
+  `payment_webhooks_total{gateway,result}` (incl. `bad_signature`), `payment_anomalies_total{kind}` (unknown_order,
+  unknown_payment, mismatch, dispute — alert on any), `jobs_total{kind,outcome}`, Node process metrics.
 - Alerts to set in production: oldest PDF job > 20 s, dead jobs > 0, webhook `bad_signature` or 5xx rate,
   reconciliation recording > 0 payments (means webhooks were missed), create p95 > 500 ms, replica lag.

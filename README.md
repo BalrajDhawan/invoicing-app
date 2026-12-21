@@ -14,15 +14,15 @@ invoicing app** — month-end bursts, asynchronous PDFs, idempotent creates, pay
 ## Demo
 
 - **Walkthrough video** (Playwright, mobile viewport, ~0.6 MB webm): [docs/demo/walkthrough.webm](docs/demo/walkthrough.webm)
-  — signup → create and send an invoice (new customer with a Hindi name, inter-state IGST) → public invoice page →
-  pay via the mock gateway → "Paid" → PDF download.
-- **Screenshots:** [docs/demo/](docs/demo/) (`01-signup.png` … `11-dashboard.png`, plus `desktop-*.png`). Timings in [docs/demo/timings.json](docs/demo/timings.json): the scripted create-and-send took about 2.5 s with 45 ms per keystroke. That is a machine, not a person; how real users are measured is in [docs/PRODUCT.md](docs/PRODUCT.md#the-under-60-seconds-flow-and-how-it-is-measured).
+  — signup → create an invoice (new customer with a Hindi name added inline, inter-state IGST) → tap WhatsApp (marks
+  it sent) → public invoice page → pay via the mock gateway → "Paid" → PDF download.
+- **Screenshots:** [docs/demo/](docs/demo/) (`01-signup.png` … `11-dashboard.png`, plus `desktop-*.png`). Timings in [docs/demo/timings.json](docs/demo/timings.json): the scripted run from opening the form to tapping WhatsApp took about 3.5 s with 45 ms per keystroke. That is a machine, not a person; how real users are measured is in [docs/PRODUCT.md](docs/PRODUCT.md#the-under-60-seconds-flow-and-how-it-is-measured).
 - **PDF with Devanagari and ₹:** [docs/pdf-check/sample.pdf](docs/pdf-check/sample.pdf), render [sample-1.png](docs/pdf-check/sample-1.png).
 - **Load demo results:** [docs/LOAD_TEST.md](docs/LOAD_TEST.md) — 500 invoices created at once, app stays usable, no payment recorded twice.
 
 | Create (mobile) | Share | Customer page | Paid |
 |---|---|---|---|
-| ![](docs/demo/03-new-invoice-filled.png) | ![](docs/demo/04-invoice-sent-share.png) | ![](docs/demo/06-public-invoice.png) | ![](docs/demo/10-app-invoice-paid.png) |
+| ![](docs/demo/03-new-invoice-filled.png) | ![](docs/demo/04-invoice-created-share.png) | ![](docs/demo/06-public-invoice.png) | ![](docs/demo/10-app-invoice-paid.png) |
 
 ![Desktop dashboard](docs/demo/desktop-dashboard.png)
 
@@ -67,11 +67,26 @@ npm run seed
 npm test
 ```
 
-44 vitest tests against a real Postgres (`DATABASE_URL_TEST`, the schema is recreated on each run): idempotent create
-under concurrency, gapless numbering under concurrency with forced rollbacks, duplicate and out-of-order webhooks,
-reconciliation, overpayment, free-plan limit gates create but not read (service and HTTP), the 30-day notice rule,
-tax math, FY boundary, queue fairness / leases / dead-letter / SKIP LOCKED, storage create-if-absent, signed links,
-tenant isolation.
+62 vitest tests against a real Postgres (`DATABASE_URL_TEST`, the schema is recreated on each run): idempotent create
+under concurrency, gapless numbering under concurrency with forced rollbacks, invoice date rules, duplicate and
+out-of-order webhooks, unknown orders retried instead of dropped, signed-notes recovery, currency mismatch, refunds and
+lost disputes, reconciliation watermark after an outage, overpayment, credit-note cancel, free-plan limit gates create
+but not read (service and HTTP), the 30-day notice rule, production config refusal, login throttling, tax math, FY
+boundary, queue fairness / leases / dead-letter / SKIP LOCKED, storage create-if-absent, signed links, tenant isolation.
+
+End-to-end (Playwright, mobile + desktop) against the compiled API and the standalone Next.js server:
+
+```bash
+npm run build
+```
+
+```bash
+npm run test:e2e
+```
+
+Covers create with validation errors and focus, share-marks-sent, public pay through the mock gateway, resuming a
+draft, the free-plan limit message, and cancel with a credit note. CI (`.github/workflows/ci.yml`) runs typecheck,
+vitest, the build, the Playwright suite and a Docker build on every pull request.
 
 ### Load demo
 
@@ -106,7 +121,10 @@ worker loop in-process (`WORKER_IN_PROCESS=true`; PDFs still render on worker th
 
 Limits of the free tier, stated plainly: the service **sleeps when idle** (first request after a sleep takes tens of
 seconds), it is one small instance, and its disk is ephemeral (stored PDFs vanish on restart and are re-rendered on
-demand). Production runs web, API and workers as separate services with S3 storage. Zero downtime cannot be
+demand). Memory was checked with the production image under `docker run -m 512m` using these settings: peak 241 MiB
+during a 300-invoice burst (see [docs/INFRA.md](docs/INFRA.md#memory-budget-single-service-hosting)). In production
+mode the app refuses to start with default secrets or non-Secure cookies; admin and metrics routes are not exposed
+on the public URL. Production runs web, API and workers as separate services with S3 storage. Zero downtime cannot be
 demonstrated on this tier.
 
 ## Repository map
@@ -119,8 +137,9 @@ apps/
 packages/
   shared/     Types, zod schemas, money (paise), GST tax math, FY invoice numbers, pdfkit template + Noto fonts
   core/       DB pools, SQL migrations, create transaction, outbox, job queue, payments, plans, storage, gateways, metrics
-scripts/      seed, load-demo, demo-video, pdf-devanagari-check, launchers (dev, start-all)
+scripts/      seed, load-demo, demo-video, pdf-devanagari-check, chrome-pdf-bench, memory-smoke, build-server, launchers
 tests/        vitest suites (real Postgres)
+e2e/          Playwright end-to-end tests
 load/k6/      production-scale k6 script
 docs/         architecture, scaling, infra, product, trade-offs, assumptions, ADRs, load test, demo assets
 ```

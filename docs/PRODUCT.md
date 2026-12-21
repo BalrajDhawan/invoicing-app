@@ -16,20 +16,25 @@ What stops a new shop owner from reaching three invoices is the blank form and n
 
 1. **Signup asks four things** (business name, state, email, password). State is needed for CGST/SGST vs IGST, so we
    ask once instead of failing later. GSTIN, address and logo can wait.
-2. **Onboarding samples:** signup creates a "Sample Customer" and two sample items, and lands on
-   `/app/invoices/new?welcome=1` with the customer and first item already filled. The first invoice can be sent in a few
-   taps; the owner learns the flow by changing the sample rather than reading help text.
+2. **Onboarding samples:** signup creates two sample items and lands on `/app/invoices/new?welcome=1` with the first
+   item filled and the cursor in the customer field. There is deliberately **no sample customer**: an invoice to a fake
+   customer would consume a real, immutable GST invoice number and count towards the free limit. The owner types the
+   customer they are billing today and adds them inline (name + WhatsApp number), so the first invoice is a real one.
 3. **One screen, sensible defaults:** customer, items, and a sticky total + "Create & send" bar. Dates, notes and due
    date are collapsed with defaults (today; due in the business's default days). GST rate defaults to the business
    default; picking a saved item fills price, HSN and rate.
 4. **Autocomplete with inline create:** typing a new customer or item name offers "Add …" right in the dropdown;
    new items typed on a line are saved automatically after the invoice is created, so invoice #2 is faster than #1.
-5. **WhatsApp first:** after creating, the main button is "WhatsApp" (a `wa.me` link with the invoice message and
-   public link). This is how small businesses already talk to customers. Copy link and email are secondary.
+5. **WhatsApp first:** after creating, the invoice is "Not sent" and the main button is "WhatsApp" (a `wa.me` link with
+   the invoice message and public link). Tapping it (or Copy link / Email) is what marks the invoice sent. This is how
+   small businesses already talk to customers.
 6. **Customers can view without the PDF:** the public page is HTML and opens fast on any phone; the PDF is a download.
-7. **Drafts never lost:** the form autosaves to the server every ~1 s (and to local storage as a fallback). A network
-   error shows "Your draft is saved; try again", and retrying reuses the same idempotency key, so a double tap or a
-   retry never makes two invoices.
+7. **Drafts can be resumed:** the form autosaves to the server about 1 s after a change (and to this device's storage
+   as a fallback), keeps the draft id in the URL so a refresh resumes it, and offers "Unsent drafts → Resume / Discard"
+   on the new-invoice page and the dashboard. Offline, a draft reopens from the device copy. Drafts expire after 30 days
+   on the server and 7 days on the device. Retrying a failed create reuses the same idempotency key, so a double tap or
+   a retry never makes two invoices. (The first version saved drafts but had no way to reopen them; fixed and covered by
+   an end-to-end test.)
 
 **Measurement:** `events` table with `signup`, `first_invoice_created`, `invoice_sent` (with `createToSendMs` and channels)
 and `third_invoice_in_week_one` (once per business). Activation rate = businesses with `third_invoice_in_week_one` /
@@ -55,9 +60,11 @@ goal is measurable.
 
 Directive 2: a shop owner with no training creates and sends an invoice in under 60 seconds.
 
-- **Clock starts** when the create form opens (client timestamp), **stops** when the server records `send`. The
-  difference is stored per invoice in `events.props.createToSendMs`, shown to the user on the share panel ("created
-  and sent in 38s"), shown as a median on the Settings page, and logged by the API (`createToSendMs`).
+- **Clock starts** when the create form opens and **stops** when the owner first shares the invoice (WhatsApp, Copy
+  link or Email). It is computed as the client's monotonic form duration (`performance.now()`, dropped if over 30
+  minutes) plus `sent_at - created_at` on the server clock, so a wrong phone clock cannot distort it. Stored per invoice
+  in `events.props.createToSendMs` on the first send only, shown after sharing ("Sent · 24s from opening the form"),
+  as a median on the Settings page, and logged by the API.
 - **Product metric:** p50 and p90 of `createToSendMs` for first invoices and for all invoices, by cohort. Target:
   p90 < 60 s for first invoices.
 - **Scripted check:** the Playwright walkthrough (`npm run demo:video`) times the flow with per-keystroke delays
@@ -65,6 +72,22 @@ Directive 2: a shop owner with no training creates and sends an invoice in under
   `docs/demo/timings.json`. This is a scripted run, not a usability test, so it shows that the UI and API add only a
   few seconds, not how long a person takes. The real measure is the production metric above, plus moderated tests
   with five shop owners before launch.
+
+### Expected impact and how to test it
+
+These are estimates to size experiments, not measured results.
+
+| Change | Hypothesis | Rough expected lift on "3 invoices in week one" |
+|---|---|---|
+| Prefilled first invoice + inline customer create | removes the blank-form drop-off on day 0 | +3 to +5 points |
+| WhatsApp-first sharing, "Not sent" nudge on the detail page | more first invoices actually reach a customer | +1 to +3 points |
+| Resume-draft card + day-1 "draft waiting" message | recovers abandoned first invoices | +1 to +2 points |
+| Day-2 / day-5 nudges with a pre-filled form for the last customer | pulls invoices 2 and 3 into week one | +2 to +4 points |
+
+Together that is a plausible path from 12% to ~20–25%, not a guarantee. **Sizing:** to detect a 3-point lift from a
+12% baseline (12% → 15%) at 5% significance and 80% power needs about **2,000 signups per arm** (two-proportion
+z-test). At an assumed ~3,000 signups a month that is roughly 6 weeks per two-arm test, so tests should be run one at a
+time on the biggest levers first, or as a multi-arm test with a shared control. Every nudge gets a holdout group.
 
 ## Revenue: ₹12 lakh → ₹40 lakh / month
 
@@ -89,6 +112,14 @@ Today 2,400 paying of 80,000 (3%), ≈ ₹500/month each. At 2,00,000 businesses
    pricing experiments run safely.
 7. **Planned:** annual plans (discount for prepaying), a small fee share on payment collection where the gateway allows
    it, accountant/CA export packs (GSTR-1 ready CSV) as a Pro feature.
+
+## Compliance items not built
+
+- **E-invoicing (IRN):** businesses above the e-invoicing turnover threshold (currently ₹5 crore) must register B2B
+  invoices on the IRP and print the IRN and signed QR code. Plan: an `e_invoice` worker job after create (async, so
+  directive 1 holds), store IRN/ack/QR on the invoice, re-render the PDF as version 2, and block "send" for those
+  businesses until the IRN exists. Not built.
+- **Signature:** the PDF has a "For <business> / Authorised signatory" block; a digital signature (DSC) is not applied.
 
 ## Directives → where they are enforced
 

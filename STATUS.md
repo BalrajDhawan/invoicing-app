@@ -1,55 +1,71 @@
 # Status
 
-_Last updated: 2026-12-21. Branch: `claude/charming-shannon-ma4ovc`._
+_Last updated: 2026-12-21 (after the independent review). Branch: `claude/charming-shannon-ma4ovc`._
 
-## Done
-- **Backend core** (`packages/core`, `apps/api`): Postgres schema + forward-only migrator; `POST /invoices` with
-  `Idempotency-Key` (same key + same body → original, different body → 409) in one transaction with lines, outbox,
-  plan-limit counter and the gapless per-business FY counter (`INV/26-27/000123`, 16 chars); immutable issued invoices
-  (DB trigger); send with public signed link + WhatsApp link + email (log adapter); PDF download (202 while preparing);
-  CSV export; drafts; customers/items autocomplete; cookie sessions; tenant scoping; per-tenant create limiter;
-  separate read pool.
-- **Payments:** `PaymentGateway` interface, **mock gateway** (own books, Razorpay webhook format + HMAC signature,
-  duplicate / out-of-order / dropped deliveries, list-payments API), Razorpay adapter skeleton, webhook handler with
-  `UNIQUE(gateway, event_id)` and `UNIQUE(gateway, gateway_payment_id)`, partial payments, overpayment flag,
-  reconciliation.
-- **Plans:** versioned prices/limits, free limit gates create only, downgrade keeps reads, 30-day notice rule + notices.
-- **Worker** (`apps/worker`): outbox relay, Postgres job queue (SKIP LOCKED, leases + reaper, backoff, dead-letter,
-  dedupe, 2 priorities, per-tenant fairness), PDF thread pool (pdfkit + Noto fonts, deterministic keys,
-  create-if-absent storage), notifications, reminders, reconciliation, plan notice fan-out, cleanup, `/metrics`.
-- **Web** (`apps/web`): landing, signup/login, dashboard, invoice list (filters, search, keyset pagination), create &
-  send flow (autocomplete + inline create, live GST totals, autosaved drafts, idempotent retries, sticky mobile action
-  bar), invoice detail (share, PDF polling, payments), settings (business, plan, export, time-to-send), public invoice
-  page with Pay + "confirming" state, mock checkout page. Loading, empty and error states throughout.
-- **Tests:** 44 vitest tests, all passing (`npm test`).
-- **Load demo:** `npm run load:demo` — all 14 checks pass; results in `docs/LOAD_TEST.md` and `docs/load-results/latest.json`.
-- **Demo:** Playwright walkthrough video + screenshots + timings in `docs/demo/` (`npm run demo:video`); desktop shots.
-- **Docs:** README, ARCHITECTURE, SCALING, INFRA, PRODUCT, TRADEOFFS (incl. Devanagari result), ASSUMPTIONS, LOAD_TEST, 4 ADRs.
-- **Hosting files:** Dockerfile (one image, roles via `APP_ROLE`), `docker-compose.yml`, `render.yaml`, launchers.
-- **Docker verified in this environment:** `docker compose up` from a clean volume: db, app and worker healthy, seed
-  loaded, login and dashboard work, the worker container rendered all 636 seeded PDFs, a mock payment flowed through to
-  `paid`. Note: because this sandbox sits behind a TLS-inspecting proxy, the image was built with
-  `docker build --network host --secret id=npm_ca,...` and compose was then run with `--no-build`. A plain
-  `docker compose up --build` on a normal machine was not run here.
+## Verification on the final code (all run in this environment)
 
-## In progress
-- Nothing.
+| Check | Result |
+|---|---|
+| `npm run typecheck` | passes |
+| `npm test` (vitest, real Postgres) | **62 / 62 pass** (was 44) |
+| `npm run test:e2e` (Playwright, mobile + desktop, incl. axe) | **7 / 7 pass** |
+| `npm run load:demo` on a fresh database | **17 / 17 checks pass** (was 14; read latency, small-tenant create latency and PDF fairness are now asserted) |
+| GitHub Actions CI on the PR (typecheck, vitest, build, Playwright, Docker build) | **both jobs green** on the first push of these changes |
+| `docker compose up --build` from a clean volume | db, app, worker healthy; 600 seeded invoices; all 636 PDFs rendered by the worker; admin not reachable on the public port |
+| Production image under `docker run -m 512m` with the Render settings | peak **241 MiB** during seed + 300-invoice burst + ~600 PDFs; no OOM |
 
-## Next (if there were more time)
-- Run the Razorpay adapter against Razorpay test keys; add Checkout.js on the public page.
-- Credit notes (own gapless series), cash/offline payments as an explicit owner action.
-- Real email/WhatsApp adapters; activation nudges; multi-user.
-- Async bulk import path; per-business edge rate limits.
+Load demo, final run (4 vCPU / 16 GB VM, everything on one box; full table in [docs/LOAD_TEST.md](docs/LOAD_TEST.md)):
+phase 0 (480 creates for one business, nothing else running) 2.39 s (201/s); main burst of 500 creates 5.75 s, all 201;
+small businesses' create p50 231 ms / p95 283 ms; reads during the burst p50 6.9 ms / p95 46 ms, 0 errors; payments
+recorded 220 == 220 unique gateway payments (20 via reconciliation; reconciliation checked exactly 220); PDF queue
+drained in 16.7 s, max PDF latency 11.0 s (target 30 s), small businesses' max PDF latency 1.16 s.
+
+## Review response
+
+| Item | Status | What changed |
+|---|---|---|
+| **M1** captured payment could be lost | Fixed | `payment_orders` row (status `creating`) written before the gateway call, its id sent in notes/receipt; webhook/reconciliation match by signed `orderRef` / `invoiceId` notes; unmatched payment → **503, event not consumed**, gateway retries; `payment_anomalies_total` alert metric. Tests for all three paths. |
+| **M2** fixed 2-hour reconciliation window | Fixed | `reconciliation_state` watermark advances only on success (15 min overlap), daily 7-day sweep, failed scheduled runs retry in 30 s. Test simulates a 6-hour outage. Seen working in compose (first run failed while the app booted, retried, succeeded). |
+| **M3** no currency/amount checks, no refunds | Fixed | Non-INR or notes-mismatch or cancelled-invoice payments stored as `mismatch`, never applied, alerted. `refund.processed` and lost disputes reduce `amount_paid` via the same locked path (paid → partially paid / sent); refund before capture is retried. Mock gateway can refund and list refunds; reconciliation covers refunds. |
+| **M4** invoice dates not validated | Fixed | Real calendar dates; current FY only; not in the future (+1 day); not before the previous invoice in the series (checked under the counter lock); due ≥ issue. All return 400. |
+| **M5** onboarding used a real GST number | Fixed | No sample customer (only sample items); API rejects `is_sample` customers; cancel via credit note (`CN/26-27/000001`, own gapless series, invoice → `void`, only if unpaid); public page shows "cancelled". |
+| **M6** drafts could not be reopened | Fixed | "Unsent drafts → Resume / Discard" on the new-invoice page and dashboard, draft id kept in the URL, offline restore from the device copy, expiry (30 d server / 7 d device). Also fixed an autosave bug found by the new e2e test (fast edits were not saved). |
+| **M7** "sent" recorded before sharing; client clock | Fixed | Create leaves the invoice `issued` ("Not sent"); WhatsApp / Copy link / Email marks it sent. Time-to-send = monotonic client form duration (dropped if > 30 min) + server-clock create→first share. |
+| **M8** dev secrets, public operator routes | Fixed | Production refuses default/short secrets and non-Secure cookies; Next rewrite excludes admin/metrics/ops; mock routes only with the mock gateway and its server-to-server endpoints need a key; timing-safe admin token. |
+| **M9** Render memory risk | Fixed | Compiled API/worker (esbuild), Next `standalone`, prod-only deps, bash launcher, heap caps; measured 241 MiB peak under a 512 MB limit. |
+| **M10** no frontend tests, no CI | Fixed | Playwright suite (create + validation + focus, share-marks-sent, public pay, resume draft, plan limit, cancel, axe) and GitHub Actions. |
+| m1 bad input → 500 | Fixed | quantity ≥ 0.001 with ≤ 3 decimals, line cap ₹1,000 crore, cursor validated → 400. |
+| m2 GSTIN vs state, HSN | Fixed | State must match the GSTIN prefix (derived if omitted); HSN/SAC input on every line. |
+| m3 customer could pay twice | Fixed | Pay panel keeps polling and says "don't pay again" instead of showing Pay. |
+| m4 queue robustness | Fixed / documented | Lease heartbeat, PDF render timeout + thread exit handling, `POST /admin/jobs/requeue`; fairness-count limits written into ADR 0002. |
+| m5 notifications | Fixed | pending → sent / failed (failure retries); each explicit email send has its own dedupe key. |
+| m6 notice edge cases | Fixed | Businesses joining a plan with a scheduled change get the notice when they join; feature changes count as changes. |
+| m7 activation timing | Fixed | Uses the invoice's `created_at`. |
+| m8 tenant isolation at DB level | Partly | Line `itemId`s must belong to the business (404 otherwise). Composite FKs not added. |
+| m9 partial immutability | Fixed | Trigger covers tax, supply type, FY/seq, customer, due date, notes; DELETE blocked on invoices and lines. |
+| m10 auth | Mostly | Login throttle (429 + Retry-After), equal timing for unknown emails, `trustProxy` limited to loopback by default. Signup still returns 409 for a registered email. |
+| m11 migrations vs INFRA.md | Fixed | `RUN_MIGRATIONS` switch, `lock_timeout` per migration, INFRA.md describes both modes. |
+| m12 compose | Fixed | Both services `build: .` with `pull_policy: build`; clean `up --build` verified. |
+| m13 load demo assertions | Fixed | Three new asserted thresholds. |
+| m14 accessibility / UX | Fixed | Text errors with `aria-describedby`, focus moves to the first error after render, progressbar label, footer contrast, h1 on public and checkout pages, no "Try again" on 404. axe: 0 serious/critical on 9 screens. |
+| m15 docs | Fixed | 10-hour assumption stated; assumed "today" cost breakdown with a line-by-line bridge; Chrome vs pdfkit **measured** (see below); impact estimates and experiment sizing; IRN plan; signature block added to the PDF. |
+| NITs | Fixed | Load demo stops its child process group; fresh-DB results; unused code removed; LIKE escaping; public page fetches once (`cache()`); Retry-After header; detail page stops polling once settled; deterministic sample item. |
+
+**One claim in the original docs was wrong and is corrected:** the "library is ~25x faster than Chrome" statement.
+A benchmark on this machine (`scripts/chrome-pdf-bench.ts`) shows a **warm** Chromium page renders this invoice in
+~50 ms vs ~91 ms for pdfkit; the library's advantage is memory (Chromium tree ~600 MB PSS vs tens of MB per pdfkit
+thread) and operations, not speed. SCALING.md, TRADEOFFS.md and ADR 0003 now say so.
 
 ## Known gaps
-- **Not deployed.** Render blueprint and Dockerfile are ready; the deploy is left to Balraj (per the brief).
-- **Razorpay adapter is a skeleton**, never called against Razorpay. All payment testing uses the mock gateway.
-- **k6 production-scale script not run** (no staging environment); no k6 numbers are claimed.
-- **S3/R2 storage adapter implemented but not exercised** (local disk used everywhere).
-- **Devanagari:** shaping correct for the tested sample; mixed-script lines have a small baseline offset; other Indic
-  scripts untested; the Chrome fallback is documented, not built.
-- **Zero downtime** cannot be demonstrated on the free tier; only the design and runbook exist.
-- **Load numbers are from a shared 4 vCPU VM** with everything on one box; they vary between runs (see LOAD_TEST.md).
-- The public "Pay" flow and checkout reuse an open gateway order; order expiry is not implemented.
-- No CSRF token (relies on SameSite=Lax + JSON-only mutations); no edge rate limiting in the build.
-- Seed data marks historical invoices "sent" directly (not through the send endpoint).
+- **Not deployed.** Render blueprint and Dockerfile are ready and checked under a 512 MB limit; the deploy is left to Balraj.
+- **Razorpay adapter not run against Razorpay** (no keys); all payment testing uses the mock gateway, which mimics
+  Razorpay's payload format and signature scheme.
+- **k6 production-scale script not run**; no k6 numbers are claimed.
+- **S3/R2 storage adapter implemented but not exercised.**
+- **Docker image build in this sandbox** needs host networking and a CA secret because of the sandbox's TLS proxy
+  (a throwaway override file, not committed); CI builds the image with a plain `docker build` and passed.
+- **Devanagari:** correct for the tested sample; small baseline offset in mixed-script lines; other Indic scripts untested.
+- Composite tenant FKs, partial credit notes, e-invoicing (IRN), digital signatures, cash payments marked by the owner,
+  gateway-order expiry and a CSRF token are not built.
+- Zero downtime cannot be demonstrated on the free tier; only the design and runbook exist.
+- Load numbers come from a shared 4 vCPU VM and vary between runs.

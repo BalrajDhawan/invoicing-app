@@ -1,0 +1,16 @@
+{
+  "ranAt": "2026-12-21T05:27:42.089Z",
+  "renders": 30,
+  "pdfkit": {
+    "p50Ms": 90.9,
+    "p95Ms": 113.6
+  },
+  "chromium": {
+    "coldLaunchMs": 58.7,
+    "warmP50Ms": 49.8,
+    "warmP95Ms": 57.8,
+    "browserTreePssMb": 607.7,
+    "pdfBytes": 59084
+  },
+  "note": "Single render at a time on one core; Chromium warm (browser reused, new page per invoice)."
+}

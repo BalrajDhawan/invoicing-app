@@ -70,10 +70,32 @@ flowchart TB
   re-queued by lease expiry or SQS visibility timeout). Every job is idempotent, so a redelivery is harmless.
 - **Expand–contract migrations:** (1) expand — add nullable columns / new tables / indexes `CONCURRENTLY`, deploy code
   that writes both; (2) backfill in batches; (3) switch reads; (4) contract — drop old columns in a later release.
-  Never rename or drop in the same release that stops using a column. Migrations run as a one-off task before the
-  deploy, under an advisory lock (as the build's migrator already does). Lock timeouts (`SET lock_timeout = '3s'`) on
-  every DDL so a migration can never queue behind traffic and stall the table.
+  Never rename or drop in the same release that stops using a column. In production migrations run as a one-off
+  task before the deploy (`node dist/migrate.js`) with `RUN_MIGRATIONS=false` on the API and worker services. For local
+  and single-service hosting the API/worker apply them at boot instead (the default, `RUN_MIGRATIONS=true`). Either way
+  the migrator holds an advisory lock and sets `lock_timeout` (5 s, `MIGRATION_LOCK_TIMEOUT`) per migration, so a
+  migration fails fast rather than queueing behind traffic and stalling the table.
 - **Feature flags** for risky changes (e.g. a new PDF template) so rollback does not need a deploy.
+
+## Secrets and operator surface
+
+- In `NODE_ENV=production` the API and worker **refuse to start** if any secret is missing, shorter than 16
+  characters or a dev default, or if cookies are not `Secure` (docker compose on `http://localhost` opts out
+  explicitly with `ALLOW_INSECURE_COOKIES=true`). Render generates every secret in `render.yaml`.
+- Admin, `/metrics` and `/ops/*` are **not reachable through the public origin**: the Next.js rewrite excludes them,
+  and in single-container hosting the API listens on 127.0.0.1 only. Scrape metrics and call admin routes from the
+  internal network (or a bastion / VPN). The admin token is compared in constant time.
+- The mock gateway's routes are only mounted when `PAYMENT_GATEWAY=mock`, and its server-to-server endpoints (create
+  order, list payments/refunds, refund) require its API key, as Razorpay's do.
+
+## Memory budget (single-service hosting)
+
+The Render free instance has 512 MB. Measured with the production image under `docker run -m 512m` and the Render
+settings (web + API + in-process worker with 1 PDF thread, `scripts/memory-smoke.mts`): seeding 300 invoices, then a
+300-invoice burst (all 201 in 2.1 s) while ~600 PDFs rendered, peaked at **241 MiB**; no OOM, no restart. Steady
+state: API + worker ~189 MB, Next.js standalone server ~101 MB, bash launcher 3 MB. What changed to get there: the
+API/worker are compiled to plain JavaScript (no `tsx`, no npm wrappers), Next.js runs as `output: 'standalone'`, the
+runtime image has production dependencies only, heap caps via `API_HEAP_MB` / `WEB_HEAP_MB`.
 
 ## Backups and disaster recovery
 
@@ -141,8 +163,19 @@ Against the revenue goal of ₹40 lakh/month that is **about 10–11%**, under t
 
 ### How cost gets from 75% to under 25% of revenue
 
-Today: 75% of ₹12 lakh ≈ ₹9 lakh/month. The breakdown was not given; a typical pattern for this product, and the one this
-plan assumes, is:
+Today: 75% of ₹12 lakh ≈ ₹9 lakh/month. The real breakdown was not given, so the "today" column below is an
+**assumed** split that is typical for this kind of product. Every row is labelled with how the plan changes it.
+
+| Line item (assumed today, ₹ lakh / month) | Today | After the changes, at 12-month scale | Step that changes it |
+|---|---|---|---|
+| PDF rendering fleet (Chrome browsers kept warm for month-end, all month) | 3.0 | 0.05 | pdfkit threads on Spot tasks that scale to near zero (~600 MB per warm browser vs tens of MB per thread, measured) |
+| App servers (over-provisioned for month-end, always on) | 1.5 | 0.2 | autoscaling on CPU/queue age, scheduled month-end minimums only on the 25th–3rd |
+| Database (large instance bought for dashboard reads) | 1.5 | 1.1 | read replica + precomputed dashboard aggregates, right-sized primary, reserved pricing after 3 months |
+| Messaging (SMS/WhatsApp without dedupe or targeting) | 2.0 | 2.0–2.5 | volume grows with 2.5x invoices; dedupe, unpaid-only reminders and email-first keep it roughly flat per invoice |
+| Storage, logs, CDN, misc | 1.0 | 0.6 | S3 lifecycle to IA/Glacier IR, sampled request logs, 30-day retention |
+| **Total** | **9.0 (75% of ₹12 L)** | **≈ 4–4.5 (≈ 10–11% of ₹40 L)** | |
+
+The detailed infrastructure estimate is the table above this section. Levers in more detail:
 
 | Lever | Why it matters | Effect |
 |---|---|---|

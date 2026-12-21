@@ -9,7 +9,7 @@ The build runs on sample data. This is how the same design holds at the 12-month
 | Businesses | 80,000 (2,400 paying) | 2,00,000 |
 | Invoices / month | 12 lakh | 30 lakh |
 | Last 4 days of month | 6 lakh (50%) | ~15 lakh (assuming the same 50% share) |
-| Month-end average | ~250 / min (~4 / s) | ~600 / min (~10 / s) |
+| Month-end average | ~250 / min (~4 / s), **assuming ~10 business hours a day** (6 lakh / 4 days / 600 min). Over 24 h it is ~104 / min. | ~625 / min (~10 / s) on the same 10-hour assumption |
 | Month-end burst | 1,000 / min (~17 / s) | 2,500 / min (~42 / s) |
 | Top tenants | 4,000 x ~180 / month | assume ~10,000 x ~180 / month |
 | Long tail | ~6 / month | ~6 / month |
@@ -24,12 +24,28 @@ different businesses do not contend at all. The target's peak is a fraction of t
 
 ## PDF rendering: library vs headless Chrome
 
-| | Headless Chrome (per render) | pdfkit library (measured) |
+Measured on the 4 vCPU development VM with the same invoice content (`npx tsx scripts/chrome-pdf-bench.ts`,
+`docs/load-results/pdf-bench.json`), one render at a time:
+
+| | Headless Chromium (Playwright, **warm**: browser reused, new page per invoice) | pdfkit library |
 |---|---|---|
-| Time | ~2–3 s (typical for page launch + layout + print) | **p50 77 ms, p95 136 ms** per invoice per thread in the load demo; ~100 ms for the Devanagari-heavy sample |
-| Memory | ~300–400 MB per concurrent page | tens of MB per worker thread |
-| Concurrency needed for 42 PDFs/s | 42 x 2.5 s ≈ **105 concurrent renders** (the brief's "60+" at 1,000/min ≈ 17/s x 3 s ≈ 50), ≈ 40 GB RAM | 42 x 0.08 s ≈ **3.4 CPU-seconds per second** → about 4 vCPUs busy, 8 with headroom |
-| Cost shape | a fleet of memory-heavy instances sized for the peak | a few small CPU tasks, scaled on queue depth |
+| Render time | **p50 ~50 ms**, p95 ~58 ms; cold browser launch ~60 ms extra | **p50 ~91 ms**, p95 ~114 ms (load demo under contention: p50 ~83 ms) |
+| Memory | **~600 MB PSS** for the browser process tree with one page | tens of MB per worker thread (worker with 3 threads ~220 MB RSS incl. Node itself; API + 1 thread in the 512 MB test ~190 MB) |
+| Process model | separate browser processes; crashes, leaks and zombie pages must be supervised; pool sizing per instance | a function call on a worker thread inside the existing worker process |
+
+**Correction to the first version of this document:** it quoted "typical" Chrome figures of 2–3 s per render and
+claimed the library was ~25x faster. The benchmark does not support that: for a simple one-page invoice a **warm**
+Chromium page is as fast as or faster than pdfkit. The 2–3 s figures come from setups that launch a browser per
+render, load web fonts over the network or run many pages concurrently on small instances; none of that was measured
+here. What the measurements do support is **memory and operational cost**: one warm Chromium needs roughly
+600 MB before any concurrency, while a pdfkit thread needs tens of MB. Capacity at the target burst:
+
+- pdfkit: 42 PDFs/s x ~0.09 s ≈ **4 CPU-seconds per second** → about 4 vCPUs busy, 8 with headroom, in small tasks
+  that also run the rest of the worker.
+- Chromium: similar CPU per render when warm, plus **~600 MB per browser** (more with several pages open) that must
+  stay resident to stay warm — the memory, not the CPU, sets the instance size, and that is the cost difference.
+
+So the choice still stands, for memory, image size, and having no browser fleet to supervise, not for raw speed.
 
 The 30-second target: the load demo pushed 500 PDFs into the queue at once on 3 threads and the slowest was ready in
 about 10 s. At 42/s sustained, 8 vCPUs of PDF workers (≈ 100 PDFs/s capacity) keep the queue near empty, so latency
@@ -37,8 +53,7 @@ stays around render time plus polling (well under 5 s). The 30 s target leaves r
 catches up: at 42/s for 30 s the queue can hold ~1,260 jobs before the target is missed even with zero scale-up, and
 each extra vCPU drains ~12 PDFs/s.
 
-The Chrome numbers above are typical published figures, not measured here. The library numbers are measured
-(`docs/load-results/latest.json`, `npm run pdf:check`).
+Both columns above are measured on the same machine; neither was measured under production concurrency.
 
 ## Fairness and priorities
 
@@ -75,7 +90,9 @@ The Chrome numbers above are typical published figures, not measured here. The l
   rows (business_id-leading indexes); for the very largest, keep monthly aggregates in a summary table updated by the
   post-create job instead of aggregating on every dashboard load.
 - **Job queue in Postgres** (build only) adds write load and dead tuples at month-end; tune autovacuum on `jobs` or move
-  to SQS as planned ([ADR 0002](adr/0002-postgres-queue-in-build.md)).
+  to SQS as planned ([ADR 0002](adr/0002-postgres-queue-in-build.md)). The fairness check is a per-candidate count, so a
+  claim's cost grows with the backlog and two workers can both pass a tenant's cap at the same moment (a soft cap);
+  acceptable for the build, one more reason for SQS at scale.
 - **Outbox** table is append-only and cleaned after 7 days; at target it holds roughly 7 x 1 lakh rows/day = ~7 lakh rows.
 
 ## Storage growth

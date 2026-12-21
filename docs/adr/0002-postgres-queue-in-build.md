@@ -20,4 +20,6 @@ becomes a durable dependency).
 ## Consequences
 - No extra infrastructure locally; enqueue is exactly-once relative to the business transaction.
 - At scale the queue's writes and vacuum compete with the main workload, and fairness needs a scan; that is why
-  production moves to SQS. Handlers are idempotent either way (deterministic PDF keys, unique constraints, dedupe keys).
+  production moves to SQS. The fairness check is a per-candidate `count(*)` of the tenant's running jobs: a claim's
+  cost grows with the backlog, and two workers claiming at the same instant can both pass the cap (soft cap).
+- Long jobs extend their lease with a heartbeat (every lease/3); dead jobs can be requeued via `POST /admin/jobs/requeue`. Handlers are idempotent either way (deterministic PDF keys, unique constraints, dedupe keys).

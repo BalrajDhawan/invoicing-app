@@ -31,6 +31,10 @@ const N_PAY_PARTIAL = 40; // two part-payments each
 const N_PAY_DROPPED = 20; // webhook never delivered -> must be recovered by reconciliation
 const READERS = 4;
 const PDF_TARGET_S = 30;
+// "App stays usable" thresholds (asserted, not just reported):
+const READ_P95_MAX_MS = 500; // list + dashboard p95 during the burst
+const SMALL_CREATE_P95_MAX_MS = 2000; // small businesses' creates while a big one floods the API
+const SMALL_PDF_MAX_S = 10; // fairness: small businesses' PDFs while the big one has a 480-PDF backlog
 
 // ---------------------------------------------------------------- helpers
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -66,8 +70,10 @@ async function ensureStack() {
   if (up) { console.log(`Using running API at ${API}`); return false; }
   console.log('API not running: starting API + worker for the demo...');
   const env = { ...process.env, LOG_LEVEL: 'warn' };
-  children.push(spawn('npx', ['tsx', 'apps/api/src/main.ts'], { env, stdio: ['ignore', 'inherit', 'inherit'] }));
-  children.push(spawn('npx', ['tsx', 'apps/worker/src/main.ts'], { env, stdio: ['ignore', 'inherit', 'inherit'] }));
+  // Spawn tsx directly in its own process group so the whole tree (tsx + node) is stopped at the end.
+  const tsx = 'node_modules/.bin/tsx';
+  children.push(spawn(tsx, ['apps/api/src/main.ts'], { env, stdio: ['ignore', 'inherit', 'inherit'], detached: true }));
+  children.push(spawn(tsx, ['apps/worker/src/main.ts'], { env, stdio: ['ignore', 'inherit', 'inherit'], detached: true }));
   for (let i = 0; i < 60; i++) {
     await sleep(500);
     if (await fetch(`${API}/health`).then((r) => r.ok).catch(() => false)) { await sleep(1500); return true; }
@@ -330,6 +336,9 @@ async function main() {
     allPdfsReady: { ready: pdfRows.filter((r) => r.pdf_status === 'ready').length, of: pdfRows.length, ok: pdfRows.every((r) => r.pdf_status === 'ready') },
     maxPdfLatencyUnder30s: { maxSeconds: round(Math.max(...pdfLat) / 1000, 2), targetSeconds: PDF_TARGET_S, ok: Math.max(...pdfLat) / 1000 < PDF_TARGET_S },
     paymentFlowErrors: { failures: payFailures, ok: payFailures === 0 },
+    readsStayFastDuringBurst: { p95Ms: round(pct(readLat, 95)), maxAllowedMs: READ_P95_MAX_MS, errors: readErrors.length, ok: pct(readLat, 95) < READ_P95_MAX_MS && readErrors.length === 0 },
+    smallTenantCreatesNotBlocked: { p95Ms: round(pct(createLatSmall, 95)), maxAllowedMs: SMALL_CREATE_P95_MAX_MS, ok: pct(createLatSmall, 95) < SMALL_CREATE_P95_MAX_MS },
+    smallTenantPdfsNotStarved: { maxSeconds: round(Math.max(...pdfLatSmall) / 1000, 2), maxAllowedSeconds: SMALL_PDF_MAX_S, ok: Math.max(...pdfLatSmall) / 1000 < SMALL_PDF_MAX_S },
   };
   const allOk = Object.values(checks).every((c: any) => c.ok);
 
@@ -369,7 +378,7 @@ async function main() {
   console.log('Saved docs/load-results/latest.json and docs/LOAD_TEST.md');
 
   await db.end();
-  for (const c of children) c.kill('SIGTERM');
+  stopChildren();
   process.exitCode = allOk ? 0 : 1;
 }
 
@@ -416,8 +425,16 @@ ${end}`;
   writeFileSync(path, doc);
 }
 
+function stopChildren() {
+  for (const c of children) {
+    try {
+      if (c.pid) process.kill(-c.pid, 'SIGTERM'); // whole process group
+    } catch {}
+  }
+}
+
 main().catch(async (e) => {
   console.error(e);
-  for (const c of children) c.kill('SIGTERM');
+  stopChildren();
   process.exit(1);
 });
