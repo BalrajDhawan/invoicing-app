@@ -134,8 +134,8 @@ describe('HTTP API', () => {
 
   it('customer GSTIN must match the state, and the state is derived from the GSTIN when omitted', async () => {
     const { cookie } = await signup();
-    expect((await newCustomer(cookie, { name: 'X', gstin: '27ABCDE1234F1Z5', stateCode: '29' })).statusCode).toBe(400);
-    const r = await newCustomer(cookie, { name: 'Y', gstin: '29ABCDE1234F1Z5' });
+    expect((await newCustomer(cookie, { name: 'X', gstin: '27ABCDE1234F1Z0', stateCode: '29' })).statusCode).toBe(400);
+    const r = await newCustomer(cookie, { name: 'Y', gstin: '29ABCDE1234F1ZW' });
     expect(r.statusCode).toBe(201);
     expect(r.json().stateCode).toBe('29');
   });

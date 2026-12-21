@@ -7,6 +7,8 @@ import { logger } from './logger';
 import { writeOutbox } from './outbox';
 import type { GatewayDispute, GatewayPayment, GatewayRefund, PaymentGateway } from './gateways/types';
 import { paymentAnomalies, webhookTotal } from './metrics';
+import { settlementStatus } from './settlement';
+import { track } from './events';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -21,11 +23,11 @@ export async function createCheckout(db: Db, gateway: PaymentGateway, token: str
   if (!invoiceId) throw notFound('Invoice');
   const inv = await one<any>(
     db,
-    `SELECT id, business_id, number, status, total_paise, amount_paid_paise FROM invoices WHERE id = $1`,
+    `SELECT id, business_id, number, status, total_paise, amount_paid_paise, amount_received_by_owner_paise FROM invoices WHERE id = $1`,
     [invoiceId],
   );
   if (!inv || inv.status === 'void') throw notFound('Invoice');
-  const due = inv.total_paise - inv.amount_paid_paise;
+  const due = inv.total_paise - inv.amount_paid_paise - inv.amount_received_by_owner_paise;
   if (due <= 0) throw new AppError(409, 'already_paid', 'This invoice is already paid.');
   // Reuse an open order for the same amount (avoids creating a new order on every click).
   const open = await one<any>(
@@ -131,7 +133,7 @@ export async function recordCapturedPayment(
   if (!order) return 'unknown_order';
   const inv = await one<any>(
     tx,
-    `SELECT id, total_paise, amount_paid_paise, status FROM invoices WHERE id = $1 FOR UPDATE`,
+    `SELECT id, total_paise, amount_paid_paise, amount_received_by_owner_paise, status, sent_at FROM invoices WHERE id = $1 FOR UPDATE`,
     [order.invoice_id],
   );
   if (!inv) return 'unknown_order';
@@ -141,7 +143,7 @@ export async function recordCapturedPayment(
   else if (p.notes.invoiceId && p.notes.invoiceId !== inv.id) mismatch = 'notes.invoiceId does not match the order';
   else if (inv.status === 'void') mismatch = 'invoice is cancelled';
 
-  const overpaid = !mismatch && inv.amount_paid_paise + p.amountPaise > inv.total_paise;
+  const overpaid = !mismatch && inv.amount_paid_paise + inv.amount_received_by_owner_paise + p.amountPaise > inv.total_paise;
   const ins = await one<{ id: string }>(
     tx,
     `INSERT INTO payments (business_id, invoice_id, order_id, gateway, gateway_payment_id, amount_paise, method,
@@ -171,13 +173,18 @@ export async function recordCapturedPayment(
     return 'mismatch';
   }
   const newPaid = inv.amount_paid_paise + p.amountPaise;
-  const fully = newPaid >= inv.total_paise;
+  const status = settlementStatus({
+    current: inv.status,
+    totalPaise: inv.total_paise,
+    gatewayPaise: newPaid,
+    ownerPaise: inv.amount_received_by_owner_paise,
+    sentAt: inv.sent_at,
+  });
   await tx.query(
-    `UPDATE invoices SET amount_paid_paise = $2,
-            status = CASE WHEN $3 THEN 'paid' ELSE 'partially_paid' END,
-            paid_at = CASE WHEN $3 THEN COALESCE(paid_at, now()) ELSE paid_at END
+    `UPDATE invoices SET amount_paid_paise = $2, status = $3,
+            paid_at = CASE WHEN $3 = 'paid' THEN COALESCE(paid_at, now()) ELSE paid_at END
      WHERE id = $1`,
-    [inv.id, newPaid, fully],
+    [inv.id, newPaid, status],
   );
   const orderPaid = await one<{ s: number }>(
     tx,
@@ -217,7 +224,7 @@ export async function recordRefund(
   if (!pay) return 'unknown_payment';
   const inv = await one<any>(
     tx,
-    `SELECT id, total_paise, amount_paid_paise, status, sent_at FROM invoices WHERE id = $1 FOR UPDATE`,
+    `SELECT id, total_paise, amount_paid_paise, amount_received_by_owner_paise, status, sent_at FROM invoices WHERE id = $1 FOR UPDATE`,
     [pay.invoice_id],
   );
   const ins = await one<{ id: string }>(
@@ -230,7 +237,13 @@ export async function recordRefund(
   await tx.query(`UPDATE payments SET refunded_paise = refunded_paise + $2 WHERE id = $1`, [pay.id, r.amountPaise]);
   if (pay.status === 'captured' && inv.status !== 'void') {
     const newPaid = Math.max(0, inv.amount_paid_paise - r.amountPaise);
-    const status = newPaid >= inv.total_paise ? 'paid' : newPaid > 0 ? 'partially_paid' : inv.sent_at ? 'sent' : 'issued';
+    const status = settlementStatus({
+      current: inv.status,
+      totalPaise: inv.total_paise,
+      gatewayPaise: newPaid,
+      ownerPaise: inv.amount_received_by_owner_paise,
+      sentAt: inv.sent_at,
+    });
     await tx.query(
       `UPDATE invoices SET amount_paid_paise = $2, status = $3, paid_at = CASE WHEN $3 = 'paid' THEN paid_at ELSE NULL END WHERE id = $1`,
       [inv.id, newPaid, status],
@@ -393,6 +406,70 @@ export async function paymentsForInvoice(db: Db, invoiceId: string) {
     db,
     `SELECT id, amount_paise, method, source, captured_at, gateway_payment_id, overpaid, status, mismatch_reason, refunded_paise
      FROM payments WHERE invoice_id = $1 ORDER BY captured_at`,
+    [invoiceId],
+  );
+}
+
+/**
+ * Money the owner received outside the gateway (cash, UPI to their own VPA, bank transfer).
+ * It is never "paid" (directive 4): it can only make an invoice "received" ("Received (recorded by owner)").
+ * Every record is audited in events with who recorded it.
+ */
+export async function recordOwnerReceipt(
+  db: Db,
+  args: {
+    businessId: string;
+    userId: string | null;
+    invoiceId: string;
+    amountPaise: number;
+    method: 'cash' | 'upi' | 'bank';
+    receivedOn: string;
+    note?: string | null;
+  },
+) {
+  return withTx(db, async (tx) => {
+    const inv = await one<any>(
+      tx,
+      `SELECT id, status, total_paise, amount_paid_paise, amount_received_by_owner_paise, sent_at FROM invoices
+       WHERE id = $1 AND business_id = $2 FOR UPDATE`,
+      [args.invoiceId, args.businessId],
+    );
+    if (!inv) throw notFound('Invoice');
+    if (inv.status === 'void') throw new AppError(409, 'invoice_cancelled', 'This invoice was cancelled.');
+    const due = inv.total_paise - inv.amount_paid_paise - inv.amount_received_by_owner_paise;
+    if (due <= 0) throw new AppError(409, 'nothing_due', 'Nothing is due on this invoice.');
+    if (args.amountPaise > due) {
+      throw new AppError(400, 'amount_exceeds_due', `That is more than the ${(due / 100).toFixed(2)} still due.`);
+    }
+    const r = await one<{ id: string }>(
+      tx,
+      `INSERT INTO owner_receipts (business_id, invoice_id, amount_paise, method, received_on, note, recorded_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
+      [args.businessId, inv.id, args.amountPaise, args.method, args.receivedOn, args.note ?? null, args.userId],
+    );
+    const owner = inv.amount_received_by_owner_paise + args.amountPaise;
+    const status = settlementStatus({
+      current: inv.status,
+      totalPaise: inv.total_paise,
+      gatewayPaise: inv.amount_paid_paise,
+      ownerPaise: owner,
+      sentAt: inv.sent_at,
+    });
+    await tx.query(`UPDATE invoices SET amount_received_by_owner_paise = $2, status = $3 WHERE id = $1`, [inv.id, owner, status]);
+    await track(tx, {
+      businessId: args.businessId,
+      userId: args.userId,
+      name: 'owner_receipt_recorded',
+      props: { invoiceId: inv.id, receiptId: r!.id, amountPaise: args.amountPaise, method: args.method, receivedOn: args.receivedOn },
+    });
+    return { receiptId: r!.id, status };
+  });
+}
+
+export async function ownerReceiptsForInvoice(db: Db, invoiceId: string) {
+  return many(
+    db,
+    `SELECT id, amount_paise, method, received_on, note, created_at FROM owner_receipts WHERE invoice_id = $1 ORDER BY received_on, created_at`,
     [invoiceId],
   );
 }

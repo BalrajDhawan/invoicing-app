@@ -1,4 +1,4 @@
-import { mkdir, writeFile, link, unlink, readFile, stat } from 'node:fs/promises';
+import { mkdir, writeFile, link, unlink, readFile, stat, rm } from 'node:fs/promises';
 import { dirname, resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { config } from './config';
@@ -13,6 +13,8 @@ export interface Storage {
   putIfAbsent(key: string, body: Buffer, contentType: string): Promise<'created' | 'exists'>;
   get(key: string): Promise<Buffer | null>;
   exists(key: string): Promise<boolean>;
+  /** Delete every object under a prefix (tenant purge). */
+  deletePrefix(prefix: string): Promise<number>;
 }
 
 export function pdfKey(businessId: string, invoiceId: string, version: number) {
@@ -56,6 +58,11 @@ export class LocalDiskStorage implements Storage {
       return false;
     }
   }
+  async deletePrefix(prefix: string) {
+    if (!prefix || prefix.includes('..') || !prefix.endsWith('/')) throw new Error('invalid prefix');
+    await rm(this.path(prefix), { recursive: true, force: true });
+    return 1;
+  }
 }
 
 /**
@@ -95,6 +102,19 @@ export class S3Storage implements Storage {
   }
   async exists(key: string) {
     return (await this.get(key)) !== null;
+  }
+  async deletePrefix(prefix: string) {
+    const { ListObjectsV2Command, DeleteObjectsCommand } = await import('@aws-sdk/client-s3');
+    const client = await this.clientPromise;
+    let deleted = 0;
+    for (let token: string | undefined; ; ) {
+      const page = await client.send(new ListObjectsV2Command({ Bucket: this.bucket, Prefix: prefix, ContinuationToken: token }));
+      const keys = (page.Contents ?? []).map((o: any) => ({ Key: o.Key }));
+      if (keys.length) await client.send(new DeleteObjectsCommand({ Bucket: this.bucket, Delete: { Objects: keys } }));
+      deleted += keys.length;
+      if (!page.IsTruncated) return deleted;
+      token = page.NextContinuationToken;
+    }
   }
 }
 

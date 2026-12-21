@@ -3,6 +3,8 @@ import { z } from 'zod';
 import {
   businessSettingsSchema,
   createInvoiceSchema,
+  customerContactSchema,
+  ownerReceiptSchema,
   customerInputSchema,
   draftSchema,
   itemInputSchema,
@@ -13,6 +15,8 @@ import {
   requeueMissingPdf,
   cancelInvoice,
   creditNoteFor,
+  ownerReceiptsForInvoice,
+  recordOwnerReceipt,
   createInvoice,
   dashboard,
   effectivePlan,
@@ -48,6 +52,14 @@ export async function appRoutes(app: FastifyInstance) {
   app.patch('/business', async (req) => {
     const a = auth(req);
     const s = businessSettingsSchema.parse(req.body);
+    if (s.gstin) {
+      // A GSTIN's first two digits are the state of registration.
+      const cur = await one<{ state_code: string }>(getPool(), `SELECT state_code FROM businesses WHERE id = $1`, [a.businessId]);
+      const state = s.stateCode ?? cur!.state_code;
+      if (s.gstin.slice(0, 2) !== state) {
+        throw new AppError(400, 'gstin_state_mismatch', "The GSTIN's first two digits must match your state code.", { stateCode: state });
+      }
+    }
     const map: Record<string, string> = {
       name: 'name',
       gstin: 'gstin',
@@ -128,6 +140,23 @@ export async function appRoutes(app: FastifyInstance) {
       [a.businessId, c.name, c.phone || null, c.email || null, c.gstin || null, c.stateCode ?? null, c.address || null],
     );
     return reply.status(201).send(row);
+  });
+
+  /** Update a customer's contact details (e.g. add an email so an invoice can be emailed). */
+  app.patch('/customers/:id', async (req) => {
+    const a = auth(req);
+    const id = uuid.parse((req.params as any).id);
+    const c = customerContactSchema.parse(req.body ?? {});
+    const row = await one(
+      getPool(),
+      `UPDATE customers SET email = CASE WHEN $3::boolean THEN $4 ELSE email END,
+              phone = CASE WHEN $5::boolean THEN $6 ELSE phone END
+       WHERE id = $1 AND business_id = $2
+       RETURNING id, name, phone, email, gstin, state_code AS "stateCode", address`,
+      [id, a.businessId, c.email !== undefined, c.email || null, c.phone !== undefined, c.phone || null],
+    );
+    if (!row) throw notFound('Customer');
+    return row;
   });
 
   // ---------------- Items ----------------
@@ -251,8 +280,23 @@ export async function appRoutes(app: FastifyInstance) {
     if (!inv) throw notFound('Invoice');
     const payments = await paymentsForInvoice(getPool(), id);
     const cn = inv.status === 'void' ? await creditNoteFor(getPool(), id) : null;
+    const receipts = await ownerReceiptsForInvoice(getPool(), id);
+    // Current contact details (the invoice keeps its immutable snapshot; sending uses the latest email).
+    const contact = await one<{ email: string | null; phone: string | null }>(getPool(), `SELECT email, phone FROM customers WHERE id = $1 AND business_id = $2`, [
+      inv.customer.id,
+      a.businessId,
+    ]);
     return {
       ...inv,
+      customerContact: { email: contact?.email ?? inv.customer.email, phone: contact?.phone ?? inv.customer.phone },
+      ownerReceipts: receipts.map((r: any) => ({
+        id: r.id,
+        amountPaise: r.amount_paise,
+        method: r.method,
+        receivedOn: r.received_on,
+        note: r.note,
+        recordedAt: r.created_at,
+      })),
       creditNote: cn ? { number: cn.number, reason: cn.reason, createdAt: cn.created_at } : null,
       payments: payments.map((p: any) => ({
         id: p.id,
@@ -325,6 +369,17 @@ export async function appRoutes(app: FastifyInstance) {
       });
     }
     return { ok: true };
+  });
+
+  /** Cash / UPI / bank transfer received outside the gateway, recorded by the owner. Never makes the invoice "paid". */
+  app.post('/invoices/:id/receipts', async (req, reply) => {
+    const a = auth(req);
+    const id = uuid.parse((req.params as any).id);
+    const b = ownerReceiptSchema.parse(req.body ?? {});
+    const todayIst = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+    if (b.receivedOn > todayIst) throw new AppError(400, 'invalid_date', 'The date received cannot be in the future.');
+    const r = await recordOwnerReceipt(getPool(), { businessId: a.businessId, userId: a.userId, invoiceId: id, ...b });
+    return reply.status(201).send(r);
   });
 
   app.post('/invoices/:id/cancel', async (req) => {

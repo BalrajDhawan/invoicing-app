@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   computeInvoice,
+  documentTypeFor,
   financialYearOf,
   formatInvoiceNumber,
   formatINR,
@@ -134,7 +135,8 @@ export async function createInvoice(
     //    idempotency link, outbox. The per-business counter rows are locked last, so the critical
     //    section that serializes one business's creates is only: usage counter, FY counter, invoice insert, COMMIT.
     const plan = await effectivePlan(tx, businessId);
-    const totals = computeInvoice(input.lines, biz.state_code, customer.state_code);
+    // No GSTIN = unregistered supplier: a Bill of Supply with no GST (whatever rates the client sent).
+    const totals = computeInvoice(input.lines, biz.state_code, customer.state_code, documentTypeFor(biz.gstin));
     const issueDate = input.issueDate ?? todayIST();
     validateIssueDate(issueDate);
     const dueDate = input.dueDate === undefined ? addDays(issueDate, biz.default_due_days) : input.dueDate;
@@ -257,8 +259,8 @@ export async function createInvoice(
     await tx.query(
       `INSERT INTO invoices (id, business_id, customer_id, fy, seq, number, issue_date, due_date, supply_type,
          business_snapshot, customer_snapshot, subtotal_paise, cgst_paise, sgst_paise, igst_paise, total_paise,
-         notes, show_branding, form_ms)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+         notes, show_branding, form_ms, document_type)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
       [
         invoiceId,
         businessId,
@@ -280,6 +282,7 @@ export async function createInvoice(
         plan.features.branding !== false,
         // Monotonic client duration; anything over 30 minutes is not a real "filling the form" time.
         input.formElapsedMs !== undefined && input.formElapsedMs <= 1_800_000 ? input.formElapsedMs : null,
+        totals.documentType,
       ],
     );
     return { invoiceId };
@@ -294,17 +297,19 @@ export async function createInvoice(
 const INVOICE_COLUMNS = `i.id, i.number, i.status, i.issue_date, i.due_date, i.supply_type, i.customer_id,
   i.customer_snapshot, i.business_snapshot, i.subtotal_paise, i.cgst_paise, i.sgst_paise, i.igst_paise,
   i.total_paise, i.amount_paid_paise, i.notes, i.pdf_status, i.pdf_ready_at, i.created_at, i.sent_at, i.paid_at,
-  i.show_branding, i.business_id, i.pdf_key, i.pdf_version, i.form_ms, i.cancelled_at`;
+  i.show_branding, i.business_id, i.pdf_key, i.pdf_version, i.form_ms, i.cancelled_at, i.document_type,
+  i.amount_received_by_owner_paise`;
 
 export function toDto(r: any, lines?: any[]): InvoiceDto {
   const c = r.customer_snapshot;
-  const due = r.total_paise - r.amount_paid_paise;
+  const due = r.total_paise - r.amount_paid_paise - (r.amount_received_by_owner_paise ?? 0);
   const overdue =
     !!r.due_date && r.due_date < todayIST() && (r.status === 'sent' || r.status === 'partially_paid' || r.status === 'issued');
   return {
     id: r.id,
     number: r.number,
     status: r.status,
+    documentType: r.document_type ?? 'tax_invoice',
     overdue,
     issueDate: r.issue_date,
     dueDate: r.due_date,
@@ -323,6 +328,7 @@ export function toDto(r: any, lines?: any[]): InvoiceDto {
     igstPaise: r.igst_paise,
     totalPaise: r.total_paise,
     amountPaidPaise: r.amount_paid_paise,
+    amountReceivedByOwnerPaise: r.amount_received_by_owner_paise ?? 0,
     amountDuePaise: Math.max(0, due),
     notes: r.notes,
     pdfStatus: r.pdf_status,
@@ -414,22 +420,36 @@ export async function listInvoices(
 export async function dashboard(q: Queryable, businessId: string) {
   const month = usagePeriod();
   const today = todayIST();
+  const monthStart = `date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata'`;
+  const open = `status IN ('issued','sent','partially_paid')`;
+  const dueExpr = `(total_paise - amount_paid_paise - amount_received_by_owner_paise)`;
   const stats = await one<any>(
     q,
     `SELECT
-       count(*) FILTER (WHERE created_at >= date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata')::int AS invoices_this_month,
-       COALESCE(sum(total_paise) FILTER (WHERE created_at >= date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata'), 0)::bigint AS billed_this_month,
-       COALESCE(sum(total_paise - amount_paid_paise) FILTER (WHERE status IN ('issued','sent','partially_paid')), 0)::bigint AS outstanding,
-       count(*) FILTER (WHERE status IN ('issued','sent','partially_paid') AND due_date < $2)::int AS overdue_count,
-       COALESCE(sum(total_paise - amount_paid_paise) FILTER (WHERE status IN ('issued','sent','partially_paid') AND due_date < $2), 0)::bigint AS overdue_amount,
+       count(*) FILTER (WHERE created_at >= ${monthStart} AND status <> 'void')::int AS invoices_this_month,
+       COALESCE(sum(total_paise) FILTER (WHERE created_at >= ${monthStart} AND status <> 'void'), 0)::bigint AS billed_this_month,
+       -- "To collect": sent to the customer and not settled.
+       COALESCE(sum(${dueExpr}) FILTER (WHERE ${open} AND sent_at IS NOT NULL), 0)::bigint AS to_collect,
+       count(*) FILTER (WHERE ${open} AND sent_at IS NOT NULL)::int AS to_collect_count,
+       -- "Not sent yet": created but never shared.
+       COALESCE(sum(${dueExpr}) FILTER (WHERE ${open} AND sent_at IS NULL), 0)::bigint AS not_sent,
+       count(*) FILTER (WHERE ${open} AND sent_at IS NULL)::int AS not_sent_count,
+       count(*) FILTER (WHERE ${open} AND due_date < $2)::int AS overdue_count,
+       COALESCE(sum(${dueExpr}) FILTER (WHERE ${open} AND due_date < $2), 0)::bigint AS overdue_amount,
        count(*)::int AS total_invoices
      FROM invoices WHERE business_id = $1`,
     [businessId, today],
   );
   const collected = await one<{ s: number }>(
     q,
-    `SELECT COALESCE(sum(amount_paise), 0)::bigint AS s FROM payments
-     WHERE business_id = $1 AND captured_at >= date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata'`,
+    `SELECT COALESCE(sum(amount_paise - refunded_paise), 0)::bigint AS s FROM payments
+     WHERE business_id = $1 AND status = 'captured' AND captured_at >= ${monthStart}`,
+    [businessId],
+  );
+  const recordedByOwner = await one<{ s: number }>(
+    q,
+    `SELECT COALESCE(sum(amount_paise), 0)::bigint AS s FROM owner_receipts
+     WHERE business_id = $1 AND received_on >= date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata')::date`,
     [businessId],
   );
   const plan = await effectivePlan(q, businessId);
@@ -443,7 +463,13 @@ export async function dashboard(q: Queryable, businessId: string) {
     invoicesThisMonth: stats.invoices_this_month,
     billedThisMonthPaise: stats.billed_this_month,
     collectedThisMonthPaise: collected!.s,
-    outstandingPaise: stats.outstanding,
+    recordedByOwnerThisMonthPaise: recordedByOwner!.s,
+    toCollectPaise: stats.to_collect,
+    toCollectCount: stats.to_collect_count,
+    notSentPaise: stats.not_sent,
+    notSentCount: stats.not_sent_count,
+    /** @deprecated kept for older clients: to collect + not sent */
+    outstandingPaise: stats.to_collect + stats.not_sent,
     overdueCount: stats.overdue_count,
     overdueAmountPaise: stats.overdue_amount,
     totalInvoices: stats.total_invoices,
@@ -517,11 +543,12 @@ export async function sendInvoice(
       props: { invoiceId: args.invoiceId, channels: args.channels, firstSend, createToSendMs },
     });
     const text = shareMessage(inv, row.business_snapshot.name);
+    const currentEmail = await one<{ email: string | null }>(tx, `SELECT email FROM customers WHERE id = $1`, [inv.customer.id]);
     return {
       invoice: inv,
       publicUrl: inv.publicUrl,
       whatsappUrl: whatsappLink(inv.customer.phone, text),
-      emailQueued: args.channels.includes('email') && !!inv.customer.email,
+      emailQueued: args.channels.includes('email') && !!(currentEmail?.email ?? inv.customer.email),
       shareText: text,
       firstSend,
       createToSendMs,
@@ -537,13 +564,13 @@ export async function cancelInvoice(db: Db, args: { businessId: string; invoiceI
   return withTx(db, async (tx) => {
     const inv = await one<any>(
       tx,
-      `SELECT id, status, total_paise, amount_paid_paise, fy FROM invoices WHERE id = $1 AND business_id = $2 FOR UPDATE`,
+      `SELECT id, status, total_paise, amount_paid_paise, amount_received_by_owner_paise, fy FROM invoices WHERE id = $1 AND business_id = $2 FOR UPDATE`,
       [args.invoiceId, args.businessId],
     );
     if (!inv) throw notFound('Invoice');
     if (inv.status === 'void') throw new AppError(409, 'already_cancelled', 'This invoice is already cancelled.');
-    if (inv.amount_paid_paise > 0) {
-      throw new AppError(409, 'has_payments', 'This invoice has payments. Refund them before cancelling.');
+    if (inv.amount_paid_paise > 0 || inv.amount_received_by_owner_paise > 0) {
+      throw new AppError(409, 'has_payments', 'This invoice has payments recorded. Refund or remove them before cancelling.');
     }
     const fy = financialYearOf(new Date());
     const counter = await one<{ last_seq: number }>(
@@ -586,6 +613,7 @@ export async function pdfDataFor(q: Queryable, invoiceId: string): Promise<{ row
     row,
     data: {
       number: dto.number,
+      documentType: dto.documentType,
       issueDate: dto.issueDate,
       dueDate: dto.dueDate,
       supplyType: dto.supplyType,

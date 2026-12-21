@@ -96,7 +96,8 @@ export async function postCreate(ctx: HandlerCtx, job: Job) {
 export async function invoiceEmail(ctx: HandlerCtx, job: Job) {
   const inv = await one<any>(
     ctx.db,
-    `SELECT id, number, total_paise, customer_snapshot, business_snapshot FROM invoices WHERE id = $1`,
+    `SELECT i.id, i.number, i.total_paise, i.customer_snapshot, i.business_snapshot, c.email AS current_email
+     FROM invoices i LEFT JOIN customers c ON c.id = i.customer_id WHERE i.id = $1`,
     [job.payload.invoiceId],
   );
   if (!inv) throw new PermanentError('invoice not found');
@@ -105,7 +106,7 @@ export async function invoiceEmail(ctx: HandlerCtx, job: Job) {
     invoiceId: inv.id,
     channel: 'email',
     template: 'invoice',
-    recipient: inv.customer_snapshot.email ?? null,
+    recipient: inv.current_email ?? inv.customer_snapshot.email ?? null,
     subject: `Invoice ${inv.number} from ${inv.business_snapshot.name}`,
     body: `Amount ${formatINRSafe(inv.total_paise)}. View and pay: ${publicInvoiceUrl(inv.id)}`,
     dedupeKey: `email:invoice:${inv.id}:${job.payload.sendId ?? job.id}`,
@@ -184,7 +185,13 @@ export async function planNoticeFanout(ctx: HandlerCtx, job: Job) {
   }
 }
 
+/** Remove a deleted tenant's stored files (PDFs). Scheduled by the purge_business() SQL function. */
+export async function purgeTenantStorage(_ctx: HandlerCtx, job: Job) {
+  await getStorage().deletePrefix(`${job.payload.businessId}/`);
+}
+
 export const handlers: Record<string, (ctx: HandlerCtx, job: Job) => Promise<void>> = {
+  'storage.purge_tenant': purgeTenantStorage,
   'pdf.render': renderPdf,
   'analytics.invoice_created': postCreate,
   'notify.invoice_email': invoiceEmail,

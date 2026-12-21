@@ -4,11 +4,12 @@ import type { CreateInvoiceInput } from '../packages/shared/src/index';
 
 export const db = (): Db => getPool();
 
-export async function makeBusiness(opts: { plan?: 'free' | 'pro'; state?: string } = {}) {
+/** A GST-registered business by default (pass gstin: null for an unregistered one that issues Bills of Supply). */
+export async function makeBusiness(opts: { plan?: 'free' | 'pro'; state?: string; gstin?: string | null } = {}) {
   const b = await one<{ id: string }>(
     db(),
-    `INSERT INTO businesses (name, state_code, plan_code) VALUES ($1, $2, $3) RETURNING id`,
-    [`Biz ${randomUUID().slice(0, 6)}`, opts.state ?? '27', opts.plan ?? 'pro'],
+    `INSERT INTO businesses (name, state_code, plan_code, gstin) VALUES ($1, $2, $3, $4) RETURNING id`,
+    [`Biz ${randomUUID().slice(0, 6)}`, opts.state ?? '27', opts.plan ?? 'pro', opts.gstin === undefined ? '27ABCDE1234F1Z0' : opts.gstin],
   );
   const c = await one<{ id: string }>(
     db(),

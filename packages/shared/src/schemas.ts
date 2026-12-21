@@ -2,11 +2,26 @@ import { z } from 'zod';
 import { GST_RATES_BP } from './tax';
 import { STATE_CODES } from './states';
 
+const GSTIN_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+/** GSTIN check digit (15th character): base-36 weighted sum over the first 14 characters, weights 1,2,1,2... */
+export function gstinCheckDigit(first14: string): string {
+  let sum = 0;
+  for (let i = 0; i < 14; i++) {
+    const p = GSTIN_CHARS.indexOf(first14[i]) * (i % 2 === 0 ? 1 : 2);
+    sum += Math.floor(p / 36) + (p % 36);
+  }
+  return GSTIN_CHARS[(36 - (sum % 36)) % 36];
+}
+export function isValidGstin(v: string): boolean {
+  return /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(v) && gstinCheckDigit(v.slice(0, 14)) === v[14];
+}
+
 export const gstinSchema = z
   .string()
   .trim()
   .toUpperCase()
-  .regex(/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/, 'GSTIN should look like 27ABCDE1234F1Z5');
+  .regex(/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/, 'GSTIN should look like 27ABCDE1234F1Z0 (15 characters)')
+  .refine(isValidGstin, "This GSTIN's check digit is wrong. Please re-check it.");
 
 export const stateCodeSchema = z.enum(STATE_CODES);
 
@@ -116,6 +131,18 @@ export const businessSettingsSchema = z.object({
     .regex(/^[A-Z0-9]{1,3}$/, '1-3 letters or digits')
     .optional(),
   upiId: z.string().trim().max(60).optional().nullable(),
+});
+
+export const ownerReceiptSchema = z.object({
+  amountPaise: z.number().int().positive().max(MAX_LINE_PAISE * 100),
+  method: z.enum(['cash', 'upi', 'bank']),
+  receivedOn: isoDateSchema,
+  note: z.string().trim().max(300).optional().nullable(),
+});
+
+export const customerContactSchema = z.object({
+  email: z.string().trim().toLowerCase().email('Enter a valid email address').optional().nullable().or(z.literal('')),
+  phone: z.string().trim().max(20).optional().nullable(),
 });
 
 export const planVersionSchema = z.object({

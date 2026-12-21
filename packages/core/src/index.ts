@@ -14,3 +14,4 @@ export * from './invoices';
 export * from './payments';
 export * from './notify';
 export * from './gateways/index';
+export * from './settlement';

@@ -1,4 +1,4 @@
-export type InvoiceStatus = 'issued' | 'sent' | 'partially_paid' | 'paid' | 'void';
+export type InvoiceStatus = 'issued' | 'sent' | 'partially_paid' | 'received' | 'paid' | 'void';
 export type PdfStatus = 'pending' | 'ready' | 'failed';
 
 export interface InvoiceLineDto {
@@ -19,6 +19,7 @@ export interface InvoiceDto {
   id: string;
   number: string;
   status: InvoiceStatus;
+  documentType: 'tax_invoice' | 'bill_of_supply';
   /** "overdue" is derived: due date passed and not fully paid. */
   overdue: boolean;
   issueDate: string;
@@ -37,7 +38,10 @@ export interface InvoiceDto {
   sgstPaise: number;
   igstPaise: number;
   totalPaise: number;
+  /** Gateway-confirmed payments only. */
   amountPaidPaise: number;
+  /** Cash / UPI / bank transfers recorded by the owner (never counted as "paid"). */
+  amountReceivedByOwnerPaise: number;
   amountDuePaise: number;
   notes: string | null;
   pdfStatus: PdfStatus;
@@ -51,6 +55,7 @@ export interface InvoiceDto {
 
 export interface PdfInvoiceData {
   number: string;
+  documentType?: 'tax_invoice' | 'bill_of_supply';
   issueDate: string;
   dueDate: string | null;
   supplyType: 'intra' | 'inter';

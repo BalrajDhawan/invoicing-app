@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { formatAmount } from '../money';
 import { stateName } from '../states';
-import { formatRate } from '../tax';
+import { documentTitle, formatRate } from '../tax';
 import type { PdfInvoiceData } from '../types';
 
 // Source layout: packages/shared/src/pdf -> ../../fonts. Compiled bundle: dist/*.js -> ./fonts.
@@ -107,20 +107,22 @@ export function renderInvoicePdf(data: PdfInvoiceData): Promise<Buffer> {
       return doc.heightOfString(s, { width: w });
     };
 
-    // Header
+    const docType = data.documentType ?? 'tax_invoice';
+    const taxInvoice = docType === 'tax_invoice';
+    // Header: supplier's legal name, address, state and GSTIN (or that it is not registered).
     text(data.business.name, left, 40, { bold: true, size: 16, width: width * 0.6 });
     let y = doc.y + 2;
     const bizLines = [
       data.business.address,
       `${stateName(data.business.stateCode)} (${data.business.stateCode})`,
-      data.business.gstin ? `GSTIN: ${data.business.gstin}` : null,
+      data.business.gstin ? `GSTIN: ${data.business.gstin}` : 'Not registered under GST',
       data.business.phone ? `Phone: ${data.business.phone}` : null,
     ].filter(Boolean) as string[];
     for (const l of bizLines) {
       text(l, left, y, { width: width * 0.6, size: 9 });
       y = doc.y + 1;
     }
-    text('TAX INVOICE', left + width * 0.6, 40, { bold: true, size: 14, width: width * 0.4, align: 'right' });
+    text(documentTitle(docType), left + width * 0.6, 40, { bold: true, size: 14, width: width * 0.4, align: 'right' });
     text(data.number, left + width * 0.6, 62, { bold: true, size: 11, width: width * 0.4, align: 'right' });
     text(`Date: ${fmtDate(data.issueDate)}`, left + width * 0.6, 80, { width: width * 0.4, align: 'right' });
     if (data.dueDate) text(`Due: ${fmtDate(data.dueDate)}`, left + width * 0.6, 93, { width: width * 0.4, align: 'right' });
@@ -145,7 +147,8 @@ export function renderInvoicePdf(data: PdfInvoiceData): Promise<Buffer> {
       y = doc.y + 1;
     }
     text(
-      `Place of supply: ${stateName(data.customer.stateCode ?? data.business.stateCode)} · ${data.supplyType === 'intra' ? 'CGST + SGST' : 'IGST'}`,
+      `Place of supply: ${stateName(data.customer.stateCode ?? data.business.stateCode)} (${data.customer.stateCode ?? data.business.stateCode})` +
+        (taxInvoice ? ` · ${data.supplyType === 'intra' ? 'CGST + SGST' : 'IGST'}` : ''),
       left + width * 0.5,
       y - 12,
       { width: width * 0.5, align: 'right', size: 8 },
@@ -153,16 +156,25 @@ export function renderInvoicePdf(data: PdfInvoiceData): Promise<Buffer> {
     y += 12;
 
     // Line items table
-    const cols = [
-      { key: '#', w: 0.05, align: 'left' as const },
-      { key: 'Item', w: 0.33, align: 'left' as const },
-      { key: 'HSN', w: 0.09, align: 'left' as const },
-      { key: 'Qty', w: 0.07, align: 'right' as const },
-      { key: 'Rate', w: 0.12, align: 'right' as const },
-      { key: 'Taxable', w: 0.12, align: 'right' as const },
-      { key: 'GST', w: 0.08, align: 'right' as const },
-      { key: 'Amount', w: 0.14, align: 'right' as const },
-    ];
+    const cols = taxInvoice
+      ? [
+          { key: '#', w: 0.05, align: 'left' as const },
+          { key: 'Item', w: 0.33, align: 'left' as const },
+          { key: 'HSN', w: 0.09, align: 'left' as const },
+          { key: 'Qty', w: 0.07, align: 'right' as const },
+          { key: 'Rate', w: 0.12, align: 'right' as const },
+          { key: 'Taxable', w: 0.12, align: 'right' as const },
+          { key: 'GST', w: 0.08, align: 'right' as const },
+          { key: 'Amount', w: 0.14, align: 'right' as const },
+        ]
+      : [
+          { key: '#', w: 0.05, align: 'left' as const },
+          { key: 'Item', w: 0.45, align: 'left' as const },
+          { key: 'HSN', w: 0.1, align: 'left' as const },
+          { key: 'Qty', w: 0.1, align: 'right' as const },
+          { key: 'Rate', w: 0.14, align: 'right' as const },
+          { key: 'Amount', w: 0.16, align: 'right' as const },
+        ];
     const drawRow = (cells: string[], rowY: number, bold = false) => {
       let x = left;
       let maxH = 0;
@@ -186,16 +198,18 @@ export function renderInvoicePdf(data: PdfInvoiceData): Promise<Buffer> {
       }
       const tax = line.cgstPaise + line.sgstPaise + line.igstPaise;
       y = drawRow(
-        [
-          String(line.position),
-          line.description,
-          line.hsn ?? '',
-          String(line.quantity),
-          formatAmount(line.unitPricePaise),
-          formatAmount(line.taxablePaise),
-          `${formatRate(line.gstRateBp)}\n${formatAmount(tax)}`,
-          formatAmount(line.totalPaise),
-        ],
+        taxInvoice
+          ? [
+              String(line.position),
+              line.description,
+              line.hsn ?? '',
+              String(line.quantity),
+              formatAmount(line.unitPricePaise),
+              formatAmount(line.taxablePaise),
+              `${formatRate(line.gstRateBp)}\n${formatAmount(tax)}`,
+              formatAmount(line.totalPaise),
+            ]
+          : [String(line.position), line.description, line.hsn ?? '', String(line.quantity), formatAmount(line.unitPricePaise), formatAmount(line.totalPaise)],
         y,
       );
       doc.moveTo(left, y - 3).lineTo(right, y - 3).strokeColor('#e4e4e7').lineWidth(0.5).stroke();
@@ -210,12 +224,14 @@ export function renderInvoicePdf(data: PdfInvoiceData): Promise<Buffer> {
       text(value, tx + tw * 0.55, y, { width: tw * 0.45, align: 'right', bold, size });
       y = doc.y + 3;
     };
-    totalRow('Taxable value', rupee(data.subtotalPaise));
-    if (data.supplyType === 'intra') {
-      totalRow('CGST', rupee(data.cgstPaise));
-      totalRow('SGST', rupee(data.sgstPaise));
-    } else {
-      totalRow('IGST', rupee(data.igstPaise));
+    if (taxInvoice) {
+      totalRow('Taxable value', rupee(data.subtotalPaise));
+      if (data.supplyType === 'intra') {
+        totalRow('CGST', rupee(data.cgstPaise));
+        totalRow('SGST', rupee(data.sgstPaise));
+      } else {
+        totalRow('IGST', rupee(data.igstPaise));
+      }
     }
     doc.moveTo(tx, y).lineTo(right, y).strokeColor('#a1a1aa').lineWidth(0.7).stroke();
     y += 5;
@@ -223,6 +239,12 @@ export function renderInvoicePdf(data: PdfInvoiceData): Promise<Buffer> {
     if (data.amountPaidPaise > 0) {
       totalRow('Paid', rupee(data.amountPaidPaise));
       totalRow('Balance due', rupee(Math.max(0, data.totalPaise - data.amountPaidPaise)), true);
+    }
+
+    if (!taxInvoice) {
+      y += 6;
+      text('Supplier is not registered under GST. No GST is charged on this bill of supply.', left, y, { width: width * 0.6, size: 8 });
+      y = doc.y;
     }
 
     if (data.notes) {

@@ -23,7 +23,7 @@ async function main() {
     issueDate: '2026-12-21',
     dueDate: '2027-01-05',
     supplyType: c.supplyType,
-    business: { name: 'शर्मा किराना स्टोर', gstin: '27ABCDE1234F1Z5', address: 'Shop 4, MG Road, Pune', stateCode: '27', phone: '9876543210' },
+    business: { name: 'शर्मा किराना स्टोर', gstin: '27ABCDE1234F1Z0', address: 'Shop 4, MG Road, Pune', stateCode: '27', phone: '9876543210' },
     customer: { name: 'राहुल वर्मा', gstin: null, address: 'Kothrud, Pune', stateCode: '27', phone: '9123456780' },
     lines: c.lines.map((l) => ({ ...l, hsn: l.hsn ?? null })),
     subtotalPaise: c.subtotalPaise,

@@ -4,6 +4,22 @@ import { roundDiv } from './money';
 export const GST_RATES_BP = [0, 25, 300, 500, 1200, 1800, 2800, 4000] as const;
 export type GstRateBp = (typeof GST_RATES_BP)[number];
 
+/**
+ * Rates offered in the UI, ascending. GST 2.0 (rates rationalised from 22 Sep 2025): main slabs 0, 5, 18, 40 %,
+ * plus 0.25 % and 3 % for specific goods. 12 % and 28 % are legacy and listed separately as "Older rates".
+ */
+export const GST_RATE_OPTIONS_BP = [0, 25, 300, 500, 1800, 4000] as const;
+export const GST_LEGACY_RATES_BP = [1200, 2800] as const;
+
+export type DocumentType = 'tax_invoice' | 'bill_of_supply';
+/** A supplier without a GSTIN is not registered under GST: it cannot charge GST and issues a Bill of Supply. */
+export function documentTypeFor(businessGstin: string | null | undefined): DocumentType {
+  return businessGstin && businessGstin.trim() ? 'tax_invoice' : 'bill_of_supply';
+}
+export function documentTitle(t: DocumentType) {
+  return t === 'tax_invoice' ? 'TAX INVOICE' : 'BILL OF SUPPLY';
+}
+
 export interface LineInput {
   description: string;
   hsn?: string | null;
@@ -23,6 +39,7 @@ export interface ComputedLine extends LineInput {
 }
 
 export interface ComputedInvoice {
+  documentType: DocumentType;
   supplyType: 'intra' | 'inter';
   lines: ComputedLine[];
   subtotalPaise: number;
@@ -49,13 +66,18 @@ export function quantityToMilli(quantity: number): number {
   return milli;
 }
 
-/** Tax is computed and rounded per line (half-up to the paisa), then summed. */
+/**
+ * Tax is computed and rounded per line (half-up to the paisa), then summed.
+ * documentType 'bill_of_supply' (unregistered supplier) charges no GST at all: every line's rate is 0.
+ */
 export function computeInvoice(
   lines: LineInput[],
   businessState: string,
   customerState: string | null | undefined,
+  documentType: DocumentType = 'tax_invoice',
 ): ComputedInvoice {
   const supplyType = supplyTypeFor(businessState, customerState);
+  if (documentType === 'bill_of_supply') lines = lines.map((l) => ({ ...l, gstRateBp: 0 }));
   const computed: ComputedLine[] = lines.map((line, i) => {
     if (!Number.isInteger(line.unitPricePaise) || line.unitPricePaise < 0) {
       throw new Error('unitPricePaise must be a non-negative integer');
@@ -87,6 +109,7 @@ export function computeInvoice(
   const igstPaise = sum('igstPaise');
   const taxPaise = cgstPaise + sgstPaise + igstPaise;
   return {
+    documentType,
     supplyType,
     lines: computed,
     subtotalPaise,

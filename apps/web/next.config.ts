@@ -14,7 +14,11 @@ const config: NextConfig = {
   async rewrites() {
     // Operator routes (admin, metrics, ops) are NOT exposed through the public origin; reach them on the
     // internal network only. /api/health stays public for the platform health check.
-    return [{ source: '/api/:path((?!admin(?:/|$)|metrics(?:/|$)|ops(?:/|$)).*)', destination: `${API}/:path` }];
+    return [
+      { source: '/api/:path((?!admin(?:/|$)|metrics(?:/|$)|ops(?:/|$)).*)', destination: `${API}/:path` },
+      // Plain /health for uptime pings (also used by the keep-warm workflow).
+      { source: '/health', destination: `${API}/health` },
+    ];
   },
   async headers() {
     return [
