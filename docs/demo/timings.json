@@ -1,8 +1,8 @@
 {
-  "ranAt": "2026-12-21T05:28:43.966Z",
+  "ranAt": "2026-12-21T10:27:30.489Z",
   "typeDelayMs": 45,
-  "scriptedOpenToShareTapMs": 3455,
-  "serverMeasured": "3s",
-  "webhookToPaidVisibleMs": 1806,
-  "pdfBytes": 29042
+  "scriptedOpenToShareTapMs": 4327,
+  "serverMeasured": "4s",
+  "webhookToPaidVisibleMs": 1809,
+  "pdfBytes": 29716
 }

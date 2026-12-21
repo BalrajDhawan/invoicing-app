@@ -5,7 +5,7 @@
  * Typing uses a per-key delay so the recording is watchable; the measured time is still a
  * scripted run, not a human user (see docs/PRODUCT.md for how real users are measured).
  */
-import { mkdirSync, writeFileSync, renameSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, renameSync, readdirSync, rmSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -25,6 +25,7 @@ async function main() {
     isMobile: true,
     hasTouch: true,
     locale: 'en-IN',
+    acceptDownloads: true,
     recordVideo: { dir: VID_TMP, size: { width: 390, height: 844 } },
   });
   // wa.me never leaves the sandbox: the WhatsApp tap opens a stub page in a popup.
@@ -112,11 +113,12 @@ async function main() {
   await page.getByText(/confirmed via gateway webhook/).waitFor();
   await page.waitForTimeout(300);
   await shot('10-app-invoice-paid');
-  const pdfHref = await page.getByRole('link', { name: 'Download PDF' }).getAttribute('href');
-  const pdfRes = await page.request.get(new URL(pdfHref!, WEB).toString());
-  const pdf = await pdfRes.body();
+  const downloadEvent = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download PDF' }).click();
+  const download = await downloadEvent;
+  await download.saveAs(`${OUT}/invoice-from-demo.pdf`);
+  const pdf = readFileSync(`${OUT}/invoice-from-demo.pdf`);
   if (pdf.subarray(0, 4).toString() !== '%PDF') throw new Error('PDF download did not return a PDF');
-  writeFileSync(`${OUT}/invoice-from-demo.pdf`, pdf);
   timings.pdfBytes = pdf.length;
 
   await page.goto(`${WEB}/app`);
