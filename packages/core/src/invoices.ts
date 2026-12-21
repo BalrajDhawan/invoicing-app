@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   computeInvoice,
   financialYearOf,
@@ -53,7 +53,7 @@ export interface CreateResult {
 
 /**
  * The synchronous create path. One transaction:
- *   idempotency key -> plan limit counter -> FY counter (gapless number) -> invoice + lines -> outbox.
+ *   idempotency key -> lines + outbox (FK deferred) -> plan limit counter -> FY counter (gapless number) -> invoice.
  * Nothing here waits on PDF rendering, email or any external service.
  */
 export async function createInvoice(
@@ -96,8 +96,67 @@ export async function createInvoice(
     ]);
     if (!customer) throw notFound('Customer');
 
-    // 3. Plan limit gates creation only. Counter row is upserted in this transaction (rolled back on failure).
+    // 3. Everything that does not need the number happens first: totals, lines (FK deferred to COMMIT),
+    //    idempotency link, outbox. The per-business counter rows are locked last, so the critical
+    //    section that serializes one business's creates is only: usage counter, FY counter, invoice insert, COMMIT.
     const plan = await effectivePlan(tx, businessId);
+    const totals = computeInvoice(input.lines, biz.state_code, customer.state_code);
+    const issueDate = input.issueDate ?? todayIST();
+    const dueDate = input.dueDate === undefined ? addDays(issueDate, biz.default_due_days) : input.dueDate;
+    const fy = financialYearOf(new Date(issueDate + 'T06:30:00Z'));
+    const invoiceId = randomUUID();
+
+    const L = totals.lines;
+    await tx.query(
+      `INSERT INTO invoice_lines (invoice_id, business_id, position, item_id, description, hsn, quantity,
+         unit_price_paise, gst_rate_bp, taxable_paise, cgst_paise, sgst_paise, igst_paise, total_paise)
+       SELECT $1, $2, * FROM unnest($3::int[], $4::uuid[], $5::text[], $6::text[], $7::numeric[], $8::bigint[],
+         $9::int[], $10::bigint[], $11::bigint[], $12::bigint[], $13::bigint[], $14::bigint[])`,
+      [
+        invoiceId,
+        businessId,
+        L.map((l) => l.position),
+        L.map((_, i) => input.lines[i].itemId ?? null),
+        L.map((l) => l.description),
+        L.map((l) => l.hsn ?? null),
+        L.map((l) => l.quantity),
+        L.map((l) => l.unitPricePaise),
+        L.map((l) => l.gstRateBp),
+        L.map((l) => l.taxablePaise),
+        L.map((l) => l.cgstPaise),
+        L.map((l) => l.sgstPaise),
+        L.map((l) => l.igstPaise),
+        L.map((l) => l.totalPaise),
+      ],
+    );
+    await tx.query(`UPDATE idempotency_keys SET invoice_id = $3 WHERE business_id = $1 AND key = $2`, [
+      businessId,
+      idempotencyKey,
+      invoiceId,
+    ]);
+    await writeOutbox(tx, {
+      businessId,
+      topic: 'invoice.created',
+      aggregateId: invoiceId,
+      payload: {
+        pdfVersion: 1,
+        userId: args.userId ?? null,
+        newItems: input.lines.filter((l) => !l.itemId).map((l) => ({
+          name: l.description,
+          hsn: l.hsn ?? null,
+          unitPricePaise: l.unitPricePaise,
+          gstRateBp: l.gstRateBp,
+        })),
+        itemIds: input.lines.filter((l) => l.itemId).map((l) => l.itemId),
+        customerId: customer.id,
+      },
+    });
+
+    if (input.draftId) {
+      await tx.query(`DELETE FROM invoice_drafts WHERE id = $1 AND business_id = $2`, [input.draftId, businessId]);
+    }
+
+    // 4. Plan limit gates creation only. Counter row is upserted in this transaction (rolled back on failure).
     const usage = await one<{ invoices_created: number }>(
       tx,
       `INSERT INTO usage_counters (business_id, period, invoices_created) VALUES ($1, $2, 1)
@@ -114,12 +173,6 @@ export async function createInvoice(
         { limit: plan.monthlyInvoiceLimit, used: usage!.invoices_created - 1 },
       );
     }
-
-    // 4. Money.
-    const totals = computeInvoice(input.lines, biz.state_code, customer.state_code);
-    const issueDate = input.issueDate ?? todayIST();
-    const dueDate = input.dueDate === undefined ? addDays(issueDate, biz.default_due_days) : input.dueDate;
-    const fy = financialYearOf(new Date(issueDate + 'T06:30:00Z'));
 
     // 5. Gapless number: row lock on (business, fy) held until commit; rollback returns the number.
     const counter = await one<{ last_seq: number }>(
@@ -148,13 +201,13 @@ export async function createInvoice(
       phone: customer.phone,
       email: customer.email,
     };
-    const inv = await one<{ id: string }>(
-      tx,
-      `INSERT INTO invoices (business_id, customer_id, fy, seq, number, issue_date, due_date, supply_type,
+    await tx.query(
+      `INSERT INTO invoices (id, business_id, customer_id, fy, seq, number, issue_date, due_date, supply_type,
          business_snapshot, customer_snapshot, subtotal_paise, cgst_paise, sgst_paise, igst_paise, total_paise,
          notes, show_branding, started_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id`,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
       [
+        invoiceId,
         businessId,
         customer.id,
         fy.label,
@@ -175,58 +228,6 @@ export async function createInvoice(
         input.startedAt ? new Date(input.startedAt) : null,
       ],
     );
-    const invoiceId = inv!.id;
-
-    // Lines in one statement via unnest.
-    const L = totals.lines;
-    await tx.query(
-      `INSERT INTO invoice_lines (invoice_id, business_id, position, item_id, description, hsn, quantity,
-         unit_price_paise, gst_rate_bp, taxable_paise, cgst_paise, sgst_paise, igst_paise, total_paise)
-       SELECT $1, $2, * FROM unnest($3::int[], $4::uuid[], $5::text[], $6::text[], $7::numeric[], $8::bigint[],
-         $9::int[], $10::bigint[], $11::bigint[], $12::bigint[], $13::bigint[], $14::bigint[])`,
-      [
-        invoiceId,
-        businessId,
-        L.map((l) => l.position),
-        L.map((_, i) => input.lines[i].itemId ?? null),
-        L.map((l) => l.description),
-        L.map((l) => l.hsn ?? null),
-        L.map((l) => l.quantity),
-        L.map((l) => l.unitPricePaise),
-        L.map((l) => l.gstRateBp),
-        L.map((l) => l.taxablePaise),
-        L.map((l) => l.cgstPaise),
-        L.map((l) => l.sgstPaise),
-        L.map((l) => l.igstPaise),
-        L.map((l) => l.totalPaise),
-      ],
-    );
-
-    await tx.query(`UPDATE idempotency_keys SET invoice_id = $3 WHERE business_id = $1 AND key = $2`, [
-      businessId,
-      idempotencyKey,
-      invoiceId,
-    ]);
-    await writeOutbox(tx, {
-      businessId,
-      topic: 'invoice.created',
-      aggregateId: invoiceId,
-      payload: {
-        pdfVersion: 1,
-        userId: args.userId ?? null,
-        newItems: input.lines.filter((l) => !l.itemId).map((l) => ({
-          name: l.description,
-          hsn: l.hsn ?? null,
-          unitPricePaise: l.unitPricePaise,
-          gstRateBp: l.gstRateBp,
-        })),
-        itemIds: input.lines.filter((l) => l.itemId).map((l) => l.itemId),
-        customerId: customer.id,
-      },
-    });
-    if (input.draftId) {
-      await tx.query(`DELETE FROM invoice_drafts WHERE id = $1 AND business_id = $2`, [input.draftId, businessId]);
-    }
     return { invoiceId };
   });
 

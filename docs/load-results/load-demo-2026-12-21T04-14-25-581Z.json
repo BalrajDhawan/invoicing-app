@@ -1,0 +1,239 @@
+{
+  "runAt": "2026-12-21T04:14:43.757Z",
+  "machine": {
+    "cpus": 4,
+    "cpuModel": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "memoryGb": 15.7,
+    "platform": "linux 6.18.44-fc-v3140",
+    "node": "v22.23.5"
+  },
+  "config": {
+    "pdfThreads": 3,
+    "workerConcurrency": 8,
+    "dbPool": 20,
+    "tenantCreateConcurrency": 3,
+    "apiAndWorkerStartedByScript": false
+  },
+  "workload": {
+    "creates": 500,
+    "bigTenant": 480,
+    "smallTenants": "4 x 5",
+    "concurrentRetries": 60,
+    "lateRetries": 10,
+    "conflictingBodies": 5,
+    "readers": 4,
+    "paymentsFull": 120,
+    "paymentsPartial": "40 x 2",
+    "paymentsWithDroppedWebhook": 20
+  },
+  "create": {
+    "burstWallMs": 6993,
+    "throughputPerSec": 71.5,
+    "latencyMs": {
+      "n": 500,
+      "p50": 5683.9,
+      "p95": 6741.4,
+      "p99": 6865.4,
+      "max": 6905.9
+    },
+    "statusCounts": {
+      "201": 500
+    }
+  },
+  "reads": {
+    "baselineMs": {
+      "n": 60,
+      "p50": 4.2,
+      "p95": 6.3,
+      "p99": 10.6,
+      "max": 10.6
+    },
+    "duringBurstMs": {
+      "n": 1049,
+      "p50": 7,
+      "p95": 67.7,
+      "p99": 100.4,
+      "max": 200.9
+    },
+    "errors": 0
+  },
+  "payments": {
+    "checkouts": 180,
+    "mockPayCalls": 220,
+    "webhookDeliveries": 1480,
+    "extraReplays": 1480,
+    "droppedWebhookPayments": 20,
+    "nonOkWebhookResponses": 0,
+    "paymentsPhaseMs": 7022,
+    "recorded": 220,
+    "uniqueGatewayPayments": 220,
+    "bySource": [
+      {
+        "source": "reconciliation",
+        "n": 20
+      },
+      {
+        "source": "webhook",
+        "n": 200
+      }
+    ],
+    "webhookEventResults": [
+      {
+        "result": "duplicate_payment",
+        "n": 160
+      },
+      {
+        "result": "ignored",
+        "n": 200
+      },
+      {
+        "result": "recorded",
+        "n": 200
+      }
+    ]
+  },
+  "pdf": {
+    "drainMsFromBurstStart": 17132,
+    "latencyMs": {
+      "n": 500,
+      "p50": 4670.1,
+      "p95": 9679.1,
+      "p99": 10109.7,
+      "max": 10211.5
+    },
+    "bigTenantLatencyMs": {
+      "n": 480,
+      "p50": 4891.6,
+      "p95": 9710.5,
+      "p99": 10144.2,
+      "max": 10211.5
+    },
+    "smallTenantsLatencyMs": {
+      "n": 20,
+      "p50": 1057.8,
+      "p95": 1885.1,
+      "p99": 2080.1,
+      "max": 2080.1
+    },
+    "renderMsPerPdf": {
+      "n": 500,
+      "p50": 81,
+      "p95": 160,
+      "p99": 210,
+      "max": 329
+    },
+    "targetSeconds": 30
+  },
+  "invoiceStatusBreakdown": [
+    {
+      "status": "issued",
+      "n": 320
+    },
+    {
+      "status": "paid",
+      "n": 180
+    }
+  ],
+  "checks": {
+    "invoicesCreated": {
+      "expected": 500,
+      "actual": 500,
+      "ok": true
+    },
+    "uniqueInvoiceNumbers": {
+      "expected": 500,
+      "actual": 500,
+      "ok": true
+    },
+    "gaplessPerBusiness": {
+      "ok": true,
+      "detail": [
+        {
+          "n": 480,
+          "seq": "1..480"
+        },
+        {
+          "n": 5,
+          "seq": "1..5"
+        },
+        {
+          "n": 5,
+          "seq": "1..5"
+        },
+        {
+          "n": 5,
+          "seq": "1..5"
+        },
+        {
+          "n": 5,
+          "seq": "1..5"
+        }
+      ]
+    },
+    "invoiceNumberMaxLength": {
+      "expected": "<= 16",
+      "actual": 16,
+      "ok": true
+    },
+    "concurrentRetriesReturnedOriginal": {
+      "ok": true,
+      "replayedHeader": 60,
+      "of": 60
+    },
+    "lateRetriesReturnedOriginal": {
+      "ok": true,
+      "of": 10
+    },
+    "changedBodyRejected409": {
+      "expected": 5,
+      "actual": 5,
+      "ok": true
+    },
+    "paymentsRecordedEqualsUniqueGatewayPayments": {
+      "recorded": 220,
+      "uniqueGatewayPayments": 220,
+      "ok": true
+    },
+    "noPaymentRecordedTwice": {
+      "duplicateGatewayPaymentIds": 0,
+      "ok": true
+    },
+    "invoiceTotalsConsistentWithPayments": {
+      "inconsistentInvoices": 0,
+      "ok": true
+    },
+    "reconciliationRecoveredDroppedWebhooks": {
+      "dropped": 20,
+      "firstRun": {
+        "checked": 223,
+        "recorded": 20,
+        "duplicate": 203,
+        "unknownOrder": 0,
+        "notCaptured": 0
+      },
+      "secondRun": {
+        "checked": 223,
+        "recorded": 0,
+        "duplicate": 223,
+        "unknownOrder": 0,
+        "notCaptured": 0
+      },
+      "ok": true
+    },
+    "allPdfsReady": {
+      "ready": 500,
+      "of": 500,
+      "ok": true
+    },
+    "maxPdfLatencyUnder30s": {
+      "maxSeconds": 10.21,
+      "targetSeconds": 30,
+      "ok": true
+    },
+    "paymentFlowErrors": {
+      "failures": 0,
+      "ok": true
+    }
+  },
+  "allChecksPassed": true
+}

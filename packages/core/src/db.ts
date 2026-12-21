@@ -22,10 +22,34 @@ export function getPool(url = config.databaseUrl): pg.Pool {
   return pool;
 }
 
+let readPool: pg.Pool | null = null;
+
+/**
+ * Pool for list/dashboard reads. In production this points at the read replica (READ_DATABASE_URL);
+ * in the build it is the same database but a separate pool, so reads never queue behind write
+ * transactions that are waiting on a tenant's counter row lock.
+ */
+export function getReadPool(): pg.Pool {
+  if (!readPool) {
+    readPool = new pg.Pool({
+      connectionString: process.env.READ_DATABASE_URL ?? config.databaseUrl,
+      max: Number(process.env.DB_READ_POOL_SIZE ?? 10),
+      idleTimeoutMillis: 30_000,
+    });
+    readPool.on('error', (err) => console.error('pg read pool error', err));
+  }
+  return readPool;
+}
+
 export async function closePool() {
   if (pool) {
     const p = pool;
     pool = null;
+    await p.end();
+  }
+  if (readPool) {
+    const p = readPool;
+    readPool = null;
     await p.end();
   }
 }

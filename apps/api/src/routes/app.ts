@@ -17,6 +17,7 @@ import {
   exportCsv,
   getInvoice,
   getPool,
+  getReadPool,
   getStorage,
   invoiceCreateSeconds,
   listInvoices,
@@ -27,9 +28,11 @@ import {
   PRIORITY,
   sendInvoice,
   usageThisMonth,
-  withTx,
 } from '@inv/core';
 import { auth, requireAuth } from '../context';
+import { KeyedLimiter } from '../limiter';
+
+const tenantCreateLimiter = new KeyedLimiter(Number(process.env.TENANT_CREATE_CONCURRENCY ?? 3), 5000);
 
 const uuid = z.string().uuid();
 
@@ -193,12 +196,11 @@ export async function appRoutes(app: FastifyInstance) {
       throw new AppError(400, 'idempotency_key_required', 'Send an Idempotency-Key header (8-100 chars).');
     }
     const input = createInvoiceSchema.parse(req.body);
-    const result = await createInvoice(getPool(), {
-      businessId: a.businessId,
-      userId: a.userId,
-      idempotencyKey: key,
-      input,
-    });
+    // Creates for one business serialize on its counter row anyway; letting at most a few into the
+    // database at a time keeps pool connections free for other tenants and for reads.
+    const result = await tenantCreateLimiter.run(a.businessId, () =>
+      createInvoice(getPool(), { businessId: a.businessId, userId: a.userId, idempotencyKey: key, input }),
+    );
     invoiceCreateSeconds.observe((performance.now() - t0) / 1000);
     if (result.replayed) reply.header('idempotent-replayed', 'true');
     return reply.status(201).send(result.invoice);
@@ -214,13 +216,13 @@ export async function appRoutes(app: FastifyInstance) {
         limit: z.coerce.number().int().min(1).max(100).optional(),
       })
       .parse(req.query);
-    return listInvoices(getPool(), a.businessId, { status: q.status, search: q.q, before: q.before, limit: q.limit });
+    return listInvoices(getReadPool(), a.businessId, { status: q.status, search: q.q, before: q.before, limit: q.limit });
   });
 
   app.get('/invoices/export.csv', async (req, reply) => {
     // Export is always available, on every plan, including after a downgrade.
     const a = auth(req);
-    const csv = await exportCsv(getPool(), a.businessId);
+    const csv = await exportCsv(getReadPool(), a.businessId);
     reply.header('content-type', 'text/csv; charset=utf-8');
     reply.header('content-disposition', `attachment; filename="invoices.csv"`);
     return csv;
@@ -304,7 +306,7 @@ export async function appRoutes(app: FastifyInstance) {
 
   app.get('/dashboard', async (req) => {
     const a = auth(req);
-    return dashboard(getPool(), a.businessId);
+    return dashboard(getReadPool(), a.businessId);
   });
 
   // Activation stats for this business (time-to-send etc.).
@@ -318,5 +320,4 @@ export async function appRoutes(app: FastifyInstance) {
     return { events: rows };
   });
 
-  void withTx;
 }
