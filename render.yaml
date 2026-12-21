@@ -1,0 +1,54 @@
+# Render Blueprint: one public URL (Next.js + API + in-process worker loop in a single Docker web service)
+# plus Render free Postgres. Free tier sleeps when idle; production runs the worker as its own service.
+databases:
+  - name: parchi-db
+    plan: free
+    databaseName: invoicing
+    user: invoicing
+
+services:
+  - type: web
+    name: parchi
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: parchi-db
+          property: connectionString
+      - key: APP_ROLE
+        value: all
+      - key: WORKER_IN_PROCESS
+        value: 'true'
+      # Small instance: keep pools and threads small.
+      - key: PDF_THREADS
+        value: '1'
+      - key: WORKER_CONCURRENCY
+        value: '2'
+      - key: DB_POOL_SIZE
+        value: '6'
+      - key: DB_READ_POOL_SIZE
+        value: '3'
+      # Set this to the service URL after the first deploy, e.g. https://parchi.onrender.com
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: SECURE_COOKIES
+        value: 'true'
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: PUBLIC_LINK_SECRET
+        generateValue: true
+      - key: ADMIN_TOKEN
+        generateValue: true
+      - key: MOCK_GATEWAY_WEBHOOK_SECRET
+        generateValue: true
+      - key: PAYMENT_GATEWAY
+        value: mock
+      - key: SEED_ON_START
+        value: 'true'
+      - key: SEED_BIG_INVOICES
+        value: '300'
+      - key: LOG_LEVEL
+        value: info

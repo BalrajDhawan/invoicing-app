@@ -15,7 +15,6 @@ export async function buildServer(opts: { logger?: boolean } = {}): Promise<Fast
     logger: opts.logger === false ? false : { level: config.logLevel },
     trustProxy: true,
     bodyLimit: 512 * 1024,
-    disableRequestLogging: process.env.LOG_REQUESTS !== 'true',
   });
 
   // Keep the raw body: webhook signatures are computed over the exact bytes.

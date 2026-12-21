@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
-import { createCheckout, getGateway, getInvoiceRow, getLines, getPool, getStorage, notFound, toDto, verifyPublicToken, one } from '@inv/core';
+import {
+  requeueMissingPdf, createCheckout, getGateway, getInvoiceRow, getLines, getPool, getStorage, notFound, toDto, verifyPublicToken, one } from '@inv/core';
 
 /** Customer-facing routes. Access is by unguessable signed token only; no login. */
 export async function publicRoutes(app: FastifyInstance) {
@@ -31,7 +32,10 @@ export async function publicRoutes(app: FastifyInstance) {
     if (!row) throw notFound('Invoice');
     if (row.pdf_status !== 'ready') return reply.status(202).send({ pdfStatus: row.pdf_status });
     const buf = await getStorage().get(row.pdf_key);
-    if (!buf) throw notFound('PDF');
+    if (!buf) {
+      await requeueMissingPdf(getPool(), id);
+      return reply.status(202).send({ pdfStatus: 'pending', message: 'PDF is being prepared' });
+    }
     reply.header('content-type', 'application/pdf');
     reply.header('content-disposition', `inline; filename="${row.number.replace(/\//g, '-')}.pdf"`);
     return reply.send(buf);

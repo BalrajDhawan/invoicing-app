@@ -1,0 +1,10 @@
+node_modules
+**/node_modules
+**/.next
+.git
+storage
+tmp
+docs/demo
+docs/load-results
+*.log
+.env

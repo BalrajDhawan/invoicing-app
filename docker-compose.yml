@@ -1,0 +1,59 @@
+# docker compose up  ->  http://localhost:3000  (log in as demo@parchi.test / password123)
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: invoicing
+    ports: ['5433:5432']
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d invoicing']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Web (Next.js) + API in one container, like the single-service hosting setup.
+  app:
+    build: .
+    image: parchi-app
+    environment: &env
+      DATABASE_URL: postgres://postgres:postgres@db:5432/invoicing
+      APP_ROLE: all
+      API_HOST: 0.0.0.0
+      PORT: '3000'
+      API_PORT: '4000'
+      PUBLIC_BASE_URL: http://localhost:3000
+      SESSION_SECRET: compose-dev-session-secret
+      PUBLIC_LINK_SECRET: compose-dev-link-secret
+      ADMIN_TOKEN: dev-admin-token
+      MOCK_GATEWAY_WEBHOOK_SECRET: mock-webhook-secret
+      MOCK_GATEWAY_WEBHOOK_URL: http://127.0.0.1:4000/webhooks/mock
+      STORAGE_DIR: /app/storage
+      WORKER_IN_PROCESS: 'false'
+      SEED_ON_START: 'true'
+      SEED_BIG_INVOICES: '600'
+      LOG_LEVEL: info
+    ports: ['3000:3000']
+    volumes: [pdfs:/app/storage]
+    depends_on:
+      db: { condition: service_healthy }
+
+  # Background workers run as their own service (outbox relay, PDF threads, notifications, scheduler).
+  worker:
+    image: parchi-app
+    environment:
+      <<: *env
+      APP_ROLE: worker
+      SEED_ON_START: 'false'
+      MOCK_GATEWAY_API_URL: http://app:4000/mock-gateway/v1
+      PDF_THREADS: '3'
+    volumes: [pdfs:/app/storage]
+    depends_on:
+      db: { condition: service_healthy }
+      app: { condition: service_started }
+
+volumes:
+  pgdata:
+  pdfs:

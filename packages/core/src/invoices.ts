@@ -529,3 +529,21 @@ export async function exportCsv(q: Queryable, businessId: string): Promise<strin
     ),
   ].join('\n');
 }
+
+/**
+ * The PDF row says "ready" but the file is gone (e.g. ephemeral disk on free hosting was wiped).
+ * Put the invoice back to pending and re-enqueue the same deterministic version.
+ */
+export async function requeueMissingPdf(q: Queryable, invoiceId: string) {
+  const r = await one<{ business_id: string; pdf_version: number }>(
+    q,
+    `UPDATE invoices SET pdf_status = 'pending' WHERE id = $1 RETURNING business_id, pdf_version`,
+    [invoiceId],
+  );
+  if (!r) return;
+  await q.query(
+    `INSERT INTO jobs (kind, business_id, payload, priority, dedupe_key) VALUES ('pdf.render', $1, $2, 0, $3)
+     ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL AND status IN ('queued','running') DO NOTHING`,
+    [r.business_id, JSON.stringify({ invoiceId, version: r.pdf_version }), `pdf:${invoiceId}:v${r.pdf_version}`],
+  );
+}

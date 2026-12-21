@@ -10,6 +10,7 @@ import {
 } from '@inv/shared';
 import {
   AppError,
+  requeueMissingPdf,
   createInvoice,
   dashboard,
   effectivePlan,
@@ -277,7 +278,10 @@ export async function appRoutes(app: FastifyInstance) {
       return reply.status(202).send({ pdfStatus: row.pdf_status, message: 'PDF is being prepared' });
     }
     const buf = await getStorage().get(row.pdf_key);
-    if (!buf) throw notFound('PDF file');
+    if (!buf) {
+      await requeueMissingPdf(getPool(), id);
+      return reply.status(202).send({ pdfStatus: 'pending', message: 'PDF is being prepared' });
+    }
     reply.header('content-type', 'application/pdf');
     reply.header('content-disposition', `inline; filename="${row.number.replace(/\//g, '-')}.pdf"`);
     return reply.send(buf);
