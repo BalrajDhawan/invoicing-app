@@ -37,7 +37,7 @@ async function main() {
   };
   await renderInvoicePdf(data); // warm-up (font parsing)
   const times: number[] = [];
-  let pdf = Buffer.alloc(0);
+  let pdf: Buffer = Buffer.alloc(0);
   for (let i = 0; i < 20; i++) {
     const t = performance.now();
     pdf = await renderInvoicePdf(data);
