@@ -1,10 +1,15 @@
 /**
- * Seed sample data through the same service code the API uses (numbering, tax, snapshots).
- *  - demo@parchi.test       Pro, the "big tenant": ~1,500 invoices, mix of paid / part paid / overdue
- *  - free@parchi.test       Free plan, 18 of 20 invoices used this month (to show the limit UI)
- *  - shop1..3@parchi.test   small businesses with a handful of invoices
- * Password for all: password123
- * Historical PDFs are queued at bulk priority so new invoices (interactive priority) render first.
+ * Seed sample data through the same service code the API uses (numbering, tax, snapshots, payments).
+ * The same script runs locally (`npm run seed`) and on the hosted demo (SEED_ON_START=true), so both match.
+ *
+ *  demo@parchi.test   "Annapurna Provision Stores", Pune: a GST-registered shop on Pro with ~45 tax invoices
+ *                     over the last two months: paid (gateway), received in cash/UPI (recorded by owner),
+ *                     part paid, sent and unpaid, overdue, and a few not sent yet.
+ *  free@parchi.test   "Kiran Tailoring Works": unregistered (no GSTIN), so it issues Bills of Supply; Free plan,
+ *                     18 of 20 invoices used this month.
+ * Password for both: password123. All names, GSTINs and phone numbers are fictitious
+ * (GSTINs use the textbook PAN pattern with a valid check digit; phones are 98000 00xxx).
+ * Idempotent: does nothing if demo@parchi.test already exists.
  */
 import { randomUUID } from 'node:crypto';
 import {
@@ -15,136 +20,250 @@ import {
   migrate,
   one,
   recordCapturedPayment,
+  recordOwnerReceipt,
   withTx,
 } from '@inv/core';
 
 const db = getPool();
-const BIG_COUNT = Number(process.env.SEED_BIG_INVOICES ?? 1500);
 
-const CUSTOMERS = [
-  ['Rahul Traders', '27'], ['Mehta Electronics', '27'], ['Sai Medical', '27'], ['गुप्ता जनरल स्टोर', '09'],
-  ['Kaveri Foods', '29'], ['Lakshmi Textiles', '33'], ['Om Hardware', '24'], ['Joshi & Sons', '27'],
-  ['Annapurna Caterers', '27'], ['Bharat Auto Parts', '06'], ['श्री गणेश ट्रेडर्स', '27'], ['Green Leaf Cafe', '07'],
-] as const;
-const ITEMS = [
-  ['Basmati rice 25kg', '1006', 185000, 500], ['Sunflower oil 15L', '1512', 210000, 500], ['LED bulb 9W (box of 10)', '8539', 99000, 1800],
-  ['Printer paper A4 (ream)', '4802', 32000, 1200], ['शुद्ध देसी घी 1L', '0405', 72000, 1200], ['Installation charges', '9987', 50000, 1800],
-  ['Annual maintenance', '9987', 1200000, 1800], ['Steel almirah', '9403', 1450000, 1800],
-] as const;
+// Deterministic pseudo-random numbers so every environment gets the same data.
+function rng(seed: number) {
+  let a = seed;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rand = rng(20261221);
+const pick = <T,>(a: readonly T[]) => a[Math.floor(rand() * a.length)];
 
-async function user(email: string, businessName: string, state: string, plan: 'free' | 'pro') {
-  const existing = await one<any>(db, `SELECT business_id FROM users WHERE email = $1`, [email]);
-  if (existing) return { businessId: existing.business_id as string, existed: true };
+interface Shop {
+  email: string;
+  name: string;
+  state: string;
+  gstin: string | null;
+  address: string;
+  phone: string;
+  upi: string | null;
+  plan: 'free' | 'pro';
+  prefix: string;
+  dueDays: number;
+  customers: Array<{ name: string; state: string; phone: string; gstin?: string; email?: string; address: string }>;
+  items: Array<{ name: string; hsn: string; pricePaise: number; rateBp: number; unit: string }>;
+}
+
+const DEMO: Shop = {
+  email: 'demo@parchi.test',
+  name: 'Annapurna Provision Stores',
+  state: '27',
+  gstin: '27ABCDE1234F1Z0',
+  address: 'Shop 7, Ganesh Market, Kothrud, Pune 411038',
+  phone: '98000 00100',
+  upi: 'annapurna.stores@okbank',
+  plan: 'pro',
+  prefix: 'INV',
+  dueDays: 15,
+  customers: [
+    { name: 'Hotel Sahyadri Veg', state: '27', phone: '98000 00101', gstin: '27AAAFA0001A1ZR', email: 'accounts@sahyadri.example', address: 'Paud Road, Kothrud, Pune' },
+    { name: 'Joshi Sweets & Farsan', state: '27', phone: '98000 00102', gstin: '27AAAFB0002B1ZN', address: 'Karve Road, Erandwane, Pune' },
+    { name: 'Green Leaf Café', state: '27', phone: '98000 00103', address: 'FC Road, Shivajinagar, Pune' },
+    { name: 'Mehta Catering Services', state: '27', phone: '98000 00104', gstin: '27AAACC0003C1ZP', email: 'orders@mehtacatering.example', address: 'Baner, Pune' },
+    { name: 'Sai Krupa Mess', state: '27', phone: '98000 00105', address: 'Warje, Pune' },
+    { name: 'Shree Datta Tiffin Centre', state: '27', phone: '98000 00106', address: 'Karvenagar, Pune' },
+    { name: 'Kaveri Foods Pvt Ltd', state: '29', phone: '98000 00107', gstin: '29AAACK0004K1ZV', email: 'purchase@kaverifoods.example', address: 'Peenya Industrial Area, Bengaluru' },
+    { name: 'Gujarat Farsan Corner', state: '24', phone: '98000 00108', gstin: '24AAAFG0005G1ZB', address: 'Navrangpura, Ahmedabad' },
+    { name: 'Hotel Rajdhani Thali', state: '27', phone: '98000 00109', gstin: '27AAAFJ0006J1ZU', address: 'Deccan Gymkhana, Pune' },
+    { name: 'Walk-in customer', state: '27', phone: '', address: '' },
+  ],
+  items: [
+    { name: 'Basmati Rice 25 kg bag', hsn: '1006', pricePaise: 215000, rateBp: 500, unit: 'bag' },
+    { name: 'Toor Dal 30 kg bag', hsn: '0713', pricePaise: 405000, rateBp: 500, unit: 'bag' },
+    { name: 'Refined Sunflower Oil 15 L tin', hsn: '1512', pricePaise: 235000, rateBp: 500, unit: 'tin' },
+    { name: 'Sugar 50 kg bag', hsn: '1701', pricePaise: 225000, rateBp: 500, unit: 'bag' },
+    { name: 'Wheat Atta 10 kg', hsn: '1101', pricePaise: 47000, rateBp: 500, unit: 'pack' },
+    { name: 'Tea Dust 1 kg', hsn: '0902', pricePaise: 42000, rateBp: 500, unit: 'pack' },
+    { name: 'Garam Masala 500 g', hsn: '0910', pricePaise: 28000, rateBp: 500, unit: 'pack' },
+    { name: 'Detergent Powder 5 kg', hsn: '3402', pricePaise: 52000, rateBp: 1800, unit: 'bag' },
+    { name: 'Dishwash Liquid 5 L can', hsn: '3402', pricePaise: 64000, rateBp: 1800, unit: 'can' },
+    { name: 'Paper Napkins (carton of 50 packs)', hsn: '4818', pricePaise: 90000, rateBp: 1800, unit: 'carton' },
+  ],
+};
+
+const FREE: Shop = {
+  email: 'free@parchi.test',
+  name: 'Kiran Tailoring Works',
+  state: '27',
+  gstin: null, // unregistered: Bills of Supply, no GST
+  address: 'Shop 3, Lakshmi Complex, Hadapsar, Pune 411028',
+  phone: '98000 00200',
+  upi: null,
+  plan: 'free',
+  prefix: 'KTW',
+  dueDays: 7,
+  customers: [
+    { name: 'Sunrise School Uniforms', state: '27', phone: '98000 00201', address: 'Magarpatta, Pune' },
+    { name: 'Hotel Sahyadri Veg', state: '27', phone: '98000 00202', address: 'Paud Road, Kothrud, Pune' },
+    { name: 'Walk-in customer', state: '27', phone: '', address: '' },
+  ],
+  items: [
+    { name: 'Shirt stitching', hsn: '9988', pricePaise: 45000, rateBp: 0, unit: 'pc' },
+    { name: 'Trouser alteration', hsn: '9988', pricePaise: 15000, rateBp: 0, unit: 'pc' },
+    { name: 'School uniform set stitching', hsn: '9988', pricePaise: 85000, rateBp: 0, unit: 'set' },
+    { name: 'Waiter uniform stitching', hsn: '9988', pricePaise: 95000, rateBp: 0, unit: 'set' },
+  ],
+};
+
+async function createShop(s: Shop) {
   const hash = await hashPassword('password123');
   return withTx(db, async (tx) => {
     const b = await one<{ id: string }>(
       tx,
-      `INSERT INTO businesses (name, state_code, plan_code, gstin, address, phone, created_at, onboarded_at)
-       VALUES ($1,$2,$3,$4,$5,'9820012345', now() - interval '200 days', now() - interval '200 days') RETURNING id`,
-      [businessName, state, plan, plan === 'pro' ? `${state}ABCDE1234F1Z5` : null, 'Main Market, Pune'],
+      `INSERT INTO businesses (name, state_code, plan_code, gstin, address, phone, upi_id, invoice_prefix, default_due_days,
+         default_gst_rate_bp, created_at, onboarded_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now() - interval '120 days', now() - interval '120 days') RETURNING id`,
+      [s.name, s.state, s.plan, s.gstin, s.address, s.phone, s.upi, s.prefix, s.dueDays, s.gstin ? 500 : 0],
     );
-    await tx.query(`INSERT INTO users (business_id, email, password_hash) VALUES ($1,$2,$3)`, [b!.id, email, hash]);
-    return { businessId: b!.id, existed: false };
+    await tx.query(`INSERT INTO users (business_id, email, password_hash) VALUES ($1,$2,$3)`, [b!.id, s.email, hash]);
+    const customerIds: string[] = [];
+    for (const c of s.customers) {
+      const r = await one<{ id: string }>(
+        tx,
+        `INSERT INTO customers (business_id, name, state_code, phone, gstin, email, address) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
+        [b!.id, c.name, c.state, c.phone || null, c.gstin ?? null, c.email ?? null, c.address || null],
+      );
+      customerIds.push(r!.id);
+    }
+    const itemIds: string[] = [];
+    for (const it of s.items) {
+      const r = await one<{ id: string }>(
+        tx,
+        `INSERT INTO items (business_id, name, hsn, unit_price_paise, gst_rate_bp, unit) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
+        [b!.id, it.name, it.hsn, it.pricePaise, it.rateBp, it.unit],
+      );
+      itemIds.push(r!.id);
+    }
+    return { businessId: b!.id, customerIds, itemIds };
   });
 }
 
-async function catalog(businessId: string) {
-  const custIds: string[] = [];
-  for (const [name, st] of CUSTOMERS) {
-    const c = await one<{ id: string }>(
-      db,
-      `INSERT INTO customers (business_id, name, state_code, phone, email) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
-      [businessId, name, st, `98${Math.floor(10000000 + Math.random() * 89999999)}`, null],
-    );
-    custIds.push(c!.id);
-  }
-  for (const [name, hsn, price, rate] of ITEMS) {
-    await db.query(`INSERT INTO items (business_id, name, hsn, unit_price_paise, gst_rate_bp) VALUES ($1,$2,$3,$4,$5)`, [businessId, name, hsn, price, rate]);
-  }
-  return custIds;
+const istToday = () => new Date(Date.now() + 330 * 60_000);
+const isoDaysAgo = (n: number) => new Date(istToday().getTime() - n * 86_400_000).toISOString().slice(0, 10);
+
+/** Days ago (descending) spread over a window but never before 1 April of the current financial year. */
+function spreadDates(count: number, windowDays: number) {
+  const t = istToday();
+  const fyStart = new Date(Date.UTC(t.getUTCMonth() >= 3 ? t.getUTCFullYear() : t.getUTCFullYear() - 1, 3, 1));
+  const maxBack = Math.min(windowDays, Math.floor((t.getTime() - fyStart.getTime()) / 86_400_000));
+  return Array.from({ length: count }, () => Math.floor(rand() * (maxBack + 1))).sort((a, b) => b - a);
 }
 
-const pick = <T,>(a: readonly T[]) => a[Math.floor(Math.random() * a.length)];
+type Outcome = 'paid' | 'owner_cash' | 'owner_upi' | 'part_paid' | 'sent' | 'not_sent';
+function outcomeFor(daysAgo: number, dueDays: number): Outcome {
+  const r = rand();
+  if (daysAgo <= 2) return r < 0.5 ? 'not_sent' : 'sent';
+  if (daysAgo <= dueDays) return r < 0.35 ? 'paid' : r < 0.45 ? 'owner_upi' : r < 0.55 ? 'part_paid' : r < 0.9 ? 'sent' : 'not_sent';
+  return r < 0.55 ? 'paid' : r < 0.67 ? 'owner_cash' : r < 0.75 ? 'owner_upi' : r < 0.85 ? 'part_paid' : 'sent'; // older unpaid = overdue
+}
 
-async function invoices(businessId: string, custIds: string[], n: number, opts: { daysBack: number; payRatio: number }) {
-  const today = new Date(Date.now() + 330 * 60_000);
-  const fyStart = new Date(Date.UTC(today.getUTCMonth() >= 3 ? today.getUTCFullYear() : today.getUTCFullYear() - 1, 3, 1));
-  const maxBack = Math.min(opts.daysBack, Math.floor((today.getTime() - fyStart.getTime()) / 86_400_000));
-  const dates = Array.from({ length: n }, () => Math.floor(Math.random() * (maxBack + 1))).sort((a, b) => b - a);
-  let i = 0;
-  for (const back of dates) {
-    const issue = new Date(today.getTime() - back * 86_400_000).toISOString().slice(0, 10);
-    const due = new Date(today.getTime() - (back - 15) * 86_400_000).toISOString().slice(0, 10);
-    const lines = Array.from({ length: 1 + Math.floor(Math.random() * 3) }, () => {
-      const [name, hsn, price, rate] = pick(ITEMS);
-      return { description: name, hsn, quantity: 1 + Math.floor(Math.random() * 5), unitPricePaise: price, gstRateBp: rate };
+async function seedInvoices(s: Shop, ids: { businessId: string; customerIds: string[]; itemIds: string[] }, count: number, windowDays: number) {
+  const counts: Record<string, number> = {};
+  for (const back of spreadDates(count, windowDays)) {
+    const issue = isoDaysAgo(back);
+    const ci = Math.floor(rand() * s.customers.length);
+    const lines = Array.from({ length: 1 + Math.floor(rand() * 3) }, () => {
+      const ii = Math.floor(rand() * s.items.length);
+      const it = s.items[ii];
+      return { itemId: ids.itemIds[ii], description: it.name, hsn: it.hsn, quantity: 1 + Math.floor(rand() * 4), unitPricePaise: it.pricePaise, gstRateBp: it.rateBp };
     });
-    const r = await createInvoice(db, {
-      businessId,
+    const { invoice } = await createInvoice(db, {
+      businessId: ids.businessId,
       idempotencyKey: `seed-${randomUUID()}`,
-      input: { customerId: pick(custIds), issueDate: issue, dueDate: due, lines },
+      input: { customerId: ids.customerIds[ci], issueDate: issue, lines },
     });
-    const id = r.invoice.id;
-    await db.query(`UPDATE invoices SET status = 'sent', sent_at = $2::date + interval '1 hour', created_at = $2::date + interval '30 minutes' WHERE id = $1`, [id, issue]);
-    const roll = Math.random();
-    if (back > 3 && roll < opts.payRatio) {
-      const full = Math.random() < 0.85;
+    const outcome = outcomeFor(back, s.dueDays);
+    counts[outcome] = (counts[outcome] ?? 0) + 1;
+    // Backdate creation (and sending) to the invoice date. Immutable columns are not touched.
+    await db.query(
+      `UPDATE invoices SET created_at = $2::date + interval '11 hours',
+              status = CASE WHEN $3 THEN 'sent' ELSE status END,
+              sent_at = CASE WHEN $3 THEN $2::date + interval '11 hours 5 minutes' ELSE NULL END
+       WHERE id = $1`,
+      [invoice.id, issue, outcome !== 'not_sent'],
+    );
+    const paidOn = new Date(Date.parse(issue) + Math.min(back, 1 + Math.floor(rand() * 6)) * 86_400_000);
+    if (outcome === 'paid' || outcome === 'part_paid') {
       const orderId = `order_seed_${randomUUID().slice(0, 12)}`;
-      await db.query(`INSERT INTO payment_orders (business_id, invoice_id, gateway, gateway_order_id, amount_paise) VALUES ($1,$2,'mock',$3,$4)`, [businessId, id, orderId, r.invoice.totalPaise]);
-      await withTx(db, (tx) =>
-        recordCapturedPayment(tx, 'mock', {
-          id: `pay_seed_${randomUUID().slice(0, 12)}`,
-          orderId,
-          amountPaise: full ? r.invoice.totalPaise : Math.floor(r.invoice.totalPaise / 2),
-          status: 'captured',
-          currency: 'INR',
-          notes: {},
-          method: 'upi',
-          createdAt: new Date(Date.parse(issue) + 3 * 86_400_000),
-        }, 'reconciliation'),
+      await db.query(
+        `INSERT INTO payment_orders (business_id, invoice_id, gateway, gateway_order_id, amount_paise) VALUES ($1,$2,'mock',$3,$4)`,
+        [ids.businessId, invoice.id, orderId, invoice.totalPaise],
       );
+      await withTx(db, (tx) =>
+        recordCapturedPayment(
+          tx,
+          'mock',
+          {
+            id: `pay_seed_${randomUUID().slice(0, 12)}`,
+            orderId,
+            amountPaise: outcome === 'paid' ? invoice.totalPaise : Math.round(invoice.totalPaise * 0.4),
+            currency: 'INR',
+            status: 'captured',
+            method: pick(['upi', 'upi', 'card', 'netbanking'] as const),
+            notes: {},
+            createdAt: paidOn,
+          },
+          'webhook',
+        ),
+      );
+    } else if (outcome === 'owner_cash' || outcome === 'owner_upi') {
+      await recordOwnerReceipt(db, {
+        businessId: ids.businessId,
+        userId: null,
+        invoiceId: invoice.id,
+        amountPaise: invoice.totalPaise,
+        method: outcome === 'owner_cash' ? 'cash' : 'upi',
+        receivedOn: paidOn.toISOString().slice(0, 10),
+        note: outcome === 'owner_cash' ? 'Cash at the counter' : 'UPI to shop QR',
+      });
     }
-    if (++i % 250 === 0) console.log(`  ${i}/${n}`);
   }
   // Historical PDFs: bulk priority, so they never delay a freshly created invoice.
-  await db.query(`UPDATE outbox SET published_at = now() WHERE business_id = $1 AND published_at IS NULL`, [businessId]);
+  await db.query(`UPDATE outbox SET published_at = now() WHERE business_id = $1 AND published_at IS NULL`, [ids.businessId]);
   await db.query(
     `INSERT INTO jobs (kind, business_id, payload, priority, dedupe_key)
      SELECT 'pdf.render', business_id, jsonb_build_object('invoiceId', id, 'version', pdf_version), 10, 'pdf:' || id || ':v' || pdf_version
      FROM invoices WHERE business_id = $1 AND pdf_status = 'pending'
      ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL AND status IN ('queued','running') DO NOTHING`,
-    [businessId],
+    [ids.businessId],
   );
-  await db.query(`INSERT INTO usage_counters (business_id, period, invoices_created) VALUES ($1, to_char(now() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM'), 0) ON CONFLICT DO NOTHING`, [businessId]);
+  // Plan usage = invoices dated this month (the seed creates them all "now").
   await db.query(
-    `UPDATE usage_counters SET invoices_created = (SELECT count(*) FROM invoices WHERE business_id = $1
-       AND issue_date >= date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata')::date)
-     WHERE business_id = $1 AND period = to_char(now() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM')`,
-    [businessId],
+    `INSERT INTO usage_counters (business_id, period, invoices_created)
+     VALUES ($1, to_char(now() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM'),
+             (SELECT count(*) FROM invoices WHERE business_id = $1 AND issue_date >= date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata')::date))
+     ON CONFLICT (business_id, period) DO UPDATE SET invoices_created = EXCLUDED.invoices_created`,
+    [ids.businessId],
   );
+  return counts;
 }
 
 async function main() {
   await migrate(db, console.log);
-  const t0 = Date.now();
-  const big = await user('demo@parchi.test', 'Big Bazaar Wholesale (demo)', '27', 'pro');
-  if (big.existed) {
+  if (await one(db, `SELECT 1 FROM users WHERE email = $1`, [DEMO.email])) {
     console.log('Seed data already present (demo@parchi.test exists). Nothing to do.');
     return;
   }
-  console.log(`Seeding big tenant with ${BIG_COUNT} invoices...`);
-  await invoices(big.businessId, await catalog(big.businessId), BIG_COUNT, { daysBack: 240, payRatio: 0.7 });
-
-  const free = await user('free@parchi.test', 'Free Plan Tailors', '27', 'free');
-  // 18 this month so the free-plan meter is near its limit
-  const freeCust = await catalog(free.businessId);
-  await invoices(free.businessId, freeCust, 18, { daysBack: 0, payRatio: 0.3 });
-
-  for (const [i, st] of [['1', '27'], ['2', '29'], ['3', '07']] as const) {
-    const s = await user(`shop${i}@parchi.test`, `Corner Shop ${i}`, st, 'free');
-    await invoices(s.businessId, await catalog(s.businessId), 6, { daysBack: 60, payRatio: 0.5 });
-  }
-  console.log(`Seeded in ${((Date.now() - t0) / 1000).toFixed(1)}s. Log in as demo@parchi.test / password123`);
+  const t0 = Date.now();
+  const demo = await createShop(DEMO);
+  const demoCounts = await seedInvoices(DEMO, demo, 45, 60);
+  const free = await createShop(FREE);
+  // 18 invoices this month (near the Free limit of 20).
+  const dayOfMonth = istToday().getUTCDate();
+  const freeCounts = await seedInvoices(FREE, free, 18, Math.max(0, dayOfMonth - 1));
+  console.log(`Seeded in ${((Date.now() - t0) / 1000).toFixed(1)}s:`, { demo: demoCounts, free: freeCounts });
+  console.log('Log in as demo@parchi.test / password123 (or free@parchi.test / password123)');
 }
 
 main()
