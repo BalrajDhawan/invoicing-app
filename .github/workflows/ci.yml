@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: invoicing
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/invoicing
+      DATABASE_URL_TEST: postgres://postgres:postgres@localhost:5432/invoicing_test
+      PUBLIC_BASE_URL: http://localhost:3000
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: psql postgres://postgres:postgres@localhost:5432/postgres -c 'CREATE DATABASE invoicing_test'
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Lint
+        run: npm run lint
+      - name: Unit and integration tests (vitest, real Postgres)
+        run: npm test
+      - name: Build (server bundles + standalone Next.js)
+        run: npm run build
+      - name: Migrate
+        run: node dist/migrate.js
+      - name: Install Playwright browser
+        # Pinned runner image; a third-party apt source on newer images has returned 403 and broken --with-deps.
+        run: npx playwright install --with-deps chromium
+      - name: End-to-end tests (Playwright)
+        run: npx playwright test
+      - uses: actions/upload-artifact@v5
+        if: failure()
+        with:
+          name: playwright-report
+          path: playwright-report
+          retention-days: 7
+
+  docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build image
+        run: docker build -t parchi-app .

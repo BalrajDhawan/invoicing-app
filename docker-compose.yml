@@ -1,0 +1,65 @@
+# docker compose up  ->  http://localhost:3000  (log in as demo@parchi.test / password123)
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: invoicing
+    ports: ['5433:5432']
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d invoicing']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Web (Next.js) + API in one container, like the single-service hosting setup.
+  app:
+    build: .
+    image: parchi-app
+    pull_policy: build
+    environment: &env
+      DATABASE_URL: postgres://postgres:postgres@db:5432/invoicing
+      APP_ROLE: all
+      API_HOST: 0.0.0.0
+      PORT: '3000'
+      API_PORT: '4000'
+      PUBLIC_BASE_URL: http://localhost:3000
+      # Local-only values (the image refuses dev defaults in production mode). Change them for any shared deployment.
+      SESSION_SECRET: compose-local-session-secret-0001
+      PUBLIC_LINK_SECRET: compose-local-link-secret-00001
+      ADMIN_TOKEN: compose-local-admin-token-00001
+      MOCK_GATEWAY_WEBHOOK_SECRET: compose-local-webhook-secret-01
+      MOCK_GATEWAY_KEY_SECRET: compose-local-gateway-key-0001
+      # Served over plain http://localhost, so Secure cookies are explicitly opted out here only.
+      ALLOW_INSECURE_COOKIES: 'true'
+      MOCK_GATEWAY_WEBHOOK_URL: http://127.0.0.1:4000/webhooks/mock
+      STORAGE_DIR: /app/storage
+      WORKER_IN_PROCESS: 'false'
+      SEED_ON_START: 'true'
+      LOG_LEVEL: info
+    ports: ['3000:3000']
+    volumes: [pdfs:/app/storage]
+    depends_on:
+      db: { condition: service_healthy }
+
+  # Background workers run as their own service (outbox relay, PDF threads, notifications, scheduler).
+  worker:
+    build: .
+    image: parchi-app
+    pull_policy: build
+    environment:
+      <<: *env
+      APP_ROLE: worker
+      SEED_ON_START: 'false'
+      MOCK_GATEWAY_API_URL: http://app:4000/mock-gateway/v1
+      PDF_THREADS: '3'
+    volumes: [pdfs:/app/storage]
+    depends_on:
+      db: { condition: service_healthy }
+      app: { condition: service_started }
+
+volumes:
+  pgdata:
+  pdfs:
