@@ -4,6 +4,7 @@ import { useSearchParams } from 'next/navigation';
 import { formatINR } from '@inv/shared';
 import { api } from '@/lib/api';
 import { Button, Icon, Spinner } from '@/components/ui';
+import { PdfDownloadButton } from '@/components/pdf-download';
 
 interface Status {
   status: string;
@@ -18,12 +19,16 @@ export function PayPanel({
   totalPaise,
   dueDate,
   overdue,
+  number,
+  businessName,
 }: {
   token: string;
   initial: Status;
   totalPaise: number;
   dueDate: string | null;
   overdue: boolean;
+  number: string;
+  businessName: string;
 }) {
   const search = useSearchParams();
   const returning = search.get('payment') === 'processing';
@@ -35,7 +40,7 @@ export function PayPanel({
 
   // After returning from checkout, poll until the gateway confirms (webhook). We never assume success.
   useEffect(() => {
-    if (!waiting && s.pdfStatus === 'ready') return;
+    if (!waiting) return; // the PDF button polls on its own; this only waits for a payment confirmation
     let n = 0;
     let t: ReturnType<typeof setTimeout>;
     const tick = async () => {
@@ -48,7 +53,7 @@ export function PayPanel({
           setSlow(false);
           return;
         }
-        if (!waiting && next.pdfStatus === 'ready') return;
+
       } catch {}
       // Never offer "Pay" again while a payment may still be confirming: keep polling, just less often.
       if (n > 40) setSlow(true);
@@ -73,6 +78,7 @@ export function PayPanel({
   };
 
   const paid = s.status === 'paid';
+  const received = s.status === 'received';
   return (
     <div className={`p-5 sm:p-6 ${paid ? 'bg-emerald-50' : 'bg-zinc-50'}`}>
       {paid ? (
@@ -83,6 +89,16 @@ export function PayPanel({
           <div>
             <div className="font-semibold text-emerald-900">Paid</div>
             <div className="tabular text-sm text-emerald-800">{formatINR(totalPaise)} received. Thank you!</div>
+          </div>
+        </div>
+      ) : received ? (
+        <div className="flex items-center gap-3" role="status">
+          <span className="flex size-10 items-center justify-center rounded-full bg-violet-600 text-white">
+            <Icon.check className="size-6" />
+          </span>
+          <div>
+            <div className="font-semibold text-violet-950">Payment received</div>
+            <div className="text-sm text-violet-900">{businessName} recorded this payment (cash, UPI or bank transfer). Nothing is due.</div>
           </div>
         </div>
       ) : (
@@ -109,13 +125,7 @@ export function PayPanel({
         </>
       )}
       <div className="mt-4 text-center text-sm">
-        {s.pdfStatus === 'ready' ? (
-          <a href={`/api/public/invoices/${token}/pdf`} className="inline-flex items-center gap-1.5 font-medium text-zinc-700 hover:underline">
-            <Icon.download className="size-4" /> Download PDF
-          </a>
-        ) : (
-          <span className="inline-flex items-center gap-2 text-zinc-500"><Spinner className="size-3.5" /> PDF is being prepared</span>
-        )}
+        <PdfDownloadButton url={`/api/public/invoices/${token}/pdf`} filename={`${number.replace(/\//g, '-')}.pdf`} />
       </div>
     </div>
   );
