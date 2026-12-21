@@ -2,16 +2,16 @@
 import { useEffect, useState } from 'react';
 import useSWR from 'swr';
 import { useRouter } from 'next/navigation';
-import { formatINR, formatRate, GST_STATES } from '@inv/shared';
+import { formatINR, GST_STATES } from '@inv/shared';
 import { api, fetcher } from '@/lib/api';
 import { useMe } from '@/lib/hooks';
 import { Button, Card, Field, Input, Select, Skeleton } from '@/components/ui';
+import { GstRateSelect } from '@/components/gst-rate-select';
 import { useToast } from '@/components/toast';
 
 export default function SettingsPage() {
   const { data: me, mutate } = useMe();
   const { data: plan, mutate: mutatePlan } = useSWR<any>('/plan', fetcher);
-  const { data: activation } = useSWR<{ events: Array<{ name: string; props: any; createdAt: string }> }>('/activation', fetcher);
   const toast = useToast();
   const router = useRouter();
   const [f, setF] = useState<any>(null);
@@ -60,8 +60,6 @@ export default function SettingsPage() {
     await api('/auth/logout', { body: {} });
     router.replace('/login');
   };
-  const sends = (activation?.events ?? []).filter((e) => e.name === 'invoice_sent' && typeof e.props?.createToSendMs === 'number');
-  const median = sends.length ? [...sends.map((s) => s.props.createToSendMs)].sort((a, b) => a - b)[Math.floor(sends.length / 2)] : null;
 
   return (
     <div className="space-y-6">
@@ -74,7 +72,7 @@ export default function SettingsPage() {
           <Field label="Business name" htmlFor="s-name">
             <Input id="s-name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
           </Field>
-          <Field label="GSTIN" htmlFor="s-gstin" hint="Optional for unregistered businesses">
+          <Field label="GSTIN" htmlFor="s-gstin" hint="Without a GSTIN you issue Bills of Supply (no GST). With one, Tax Invoices.">
             <Input id="s-gstin" value={f.gstin} autoCapitalize="characters" onChange={(e) => setF({ ...f, gstin: e.target.value })} />
           </Field>
           <Field label="State" htmlFor="s-state">
@@ -92,14 +90,8 @@ export default function SettingsPage() {
           <Field label="Address" htmlFor="s-address" className="sm:col-span-2">
             <Input id="s-address" value={f.address} onChange={(e) => setF({ ...f, address: e.target.value })} />
           </Field>
-          <Field label="Default GST rate" htmlFor="s-rate">
-            <Select id="s-rate" value={f.defaultGstRateBp} onChange={(e) => setF({ ...f, defaultGstRateBp: e.target.value })}>
-              {[0, 500, 1200, 1800, 2800, 4000].map((r) => (
-                <option key={r} value={r}>
-                  {formatRate(r)}
-                </option>
-              ))}
-            </Select>
+          <Field label="Default GST rate" htmlFor="s-rate" hint={f.gstin ? undefined : 'Used once you add a GSTIN; without one you issue Bills of Supply.'}>
+            <GstRateSelect id="s-rate" value={f.defaultGstRateBp} onChange={(e) => setF({ ...f, defaultGstRateBp: e.target.value })} />
           </Field>
           <Field label="Payment due after (days)" htmlFor="s-due">
             <Input id="s-due" type="number" min={0} max={365} value={f.defaultDueDays} onChange={(e) => setF({ ...f, defaultDueDays: e.target.value })} />
@@ -130,7 +122,8 @@ export default function SettingsPage() {
         ) : (
           <div className="mt-3 space-y-3 text-sm">
             <p>
-              You are on <b className="capitalize">{plan.planCode}</b> ({plan.pricePaise ? `${formatINR(plan.pricePaise)}/month` : 'free'}).{' '}
+              You&rsquo;re on the <b>{plan.planCode === 'pro' ? 'Pro' : 'Free'} plan</b>
+              {plan.pricePaise ? ` (${formatINR(plan.pricePaise)}/month)` : ''}.{' '}
               {plan.monthlyInvoiceLimit ? `${plan.usedThisMonth} of ${plan.monthlyInvoiceLimit} new invoices used this month.` : 'Unlimited invoices.'}
             </p>
             {plan.upcomingChanges?.map((c: any) => (
@@ -161,16 +154,6 @@ export default function SettingsPage() {
           Export CSV
         </a>
       </Card>
-
-      {median !== null && (
-        <Card className="p-4">
-          <h2 className="text-sm font-semibold">Time to send</h2>
-          <p className="mt-1 text-sm text-zinc-600">
-            Median time from opening the form to sending: <b className="tabular">{Math.round(median / 1000)}s</b> over {sends.length} invoice
-            {sends.length === 1 ? '' : 's'}.
-          </p>
-        </Card>
-      )}
 
       <div>
         <Button variant="ghost" onClick={logout}>
