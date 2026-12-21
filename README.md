@@ -11,6 +11,15 @@ invoicing app** — month-end bursts, asynchronous PDFs, idempotent creates, pay
 > The payment gateway in this build is a **mock** (no Razorpay keys were available). It follows Razorpay's webhook
 > format and signature scheme and can duplicate, reorder and drop webhooks on purpose. See [docs/TRADEOFFS.md](docs/TRADEOFFS.md#4-mock-payment-gateway-instead-of-razorpay).
 
+## Live demo
+
+**https://parchi-6no0.onrender.com** (Render free tier, deployed from this branch with `render.yaml`).
+
+- The free instance **sleeps when idle**: the first request after a while can take **about 50 seconds** while it wakes up. After that it responds normally.
+- Payments use the **mock payment gateway** (clearly labelled test checkout, no real money). Pay from an invoice's customer link to see "Paid" appear after the signed webhook arrives.
+- Sign up as a new business, or log in to the demo tenant seeded on first start (`SEED_ON_START=true` in `render.yaml`): **demo@parchi.test / password123**.
+- One small instance runs the web app, the API and the worker together, and its disk is ephemeral (stored PDFs are re-rendered on demand after a restart). Production would run these as separate services (see [docs/INFRA.md](docs/INFRA.md)).
+
 ## Demo
 
 - **Walkthrough video** (Playwright, mobile viewport, ~0.6 MB webm): [docs/demo/walkthrough.webm](docs/demo/walkthrough.webm)

@@ -10,6 +10,7 @@ _Last updated: 2026-12-21 (after the independent review). Branch: `claude/charmi
 | `npm test` (vitest, real Postgres) | **62 / 62 pass** (was 44) |
 | `npm run test:e2e` (Playwright, mobile + desktop, incl. axe) | **7 / 7 pass** |
 | `npm run load:demo` on a fresh database | **17 / 17 checks pass** (was 14; read latency, small-tenant create latency and PDF fairness are now asserted) |
+| Render deploy (free tier) | live at https://parchi-6no0.onrender.com (deployed from `7b03c36`) |
 | GitHub Actions CI on the PR (typecheck, vitest, build, Playwright, Docker build) | **both jobs green** on the first push of these changes |
 | `docker compose up --build` from a clean volume | db, app, worker healthy; 600 seeded invoices; all 636 PDFs rendered by the worker; admin not reachable on the public port |
 | Production image under `docker run -m 512m` with the Render settings | peak **241 MiB** during seed + 300-invoice burst + ~600 PDFs; no OOM |
@@ -57,8 +58,14 @@ A benchmark on this machine (`scripts/chrome-pdf-bench.ts`) shows a **warm** Chr
 ~50 ms vs ~91 ms for pdfkit; the library's advantage is memory (Chromium tree ~600 MB PSS vs tens of MB per pdfkit
 thread) and operations, not speed. SCALING.md, TRADEOFFS.md and ADR 0003 now say so.
 
+## Deployment
+- **Deployed on Render free tier: https://parchi-6no0.onrender.com.** Deployed from commit `7b03c36` using the `render.yaml`
+  Blueprint (free web service + free Postgres). `PUBLIC_BASE_URL` is set to that URL. Reported after deploy:
+  `/api/health` returns ok with the database up, and signup works (lands on the new-invoice page). Deployed by
+  Balraj; this sandbox cannot reach onrender.com, so these checks were not repeated from here.
+- Free-tier limits: sleeps when idle (first request about 50 s), one small instance, ephemeral disk, mock payment gateway.
+
 ## Known gaps
-- **Not deployed.** Render blueprint and Dockerfile are ready and checked under a 512 MB limit; the deploy is left to Balraj.
 - **Razorpay adapter not run against Razorpay** (no keys); all payment testing uses the mock gateway, which mimics
   Razorpay's payload format and signature scheme.
 - **k6 production-scale script not run**; no k6 numbers are claimed.
