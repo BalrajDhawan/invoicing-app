@@ -33,8 +33,7 @@ What stops a new shop owner from reaching three invoices is the blank form and n
    as a fallback), keeps the draft id in the URL so a refresh resumes it, and offers "Unsent drafts → Resume / Discard"
    on the new-invoice page and the dashboard. Offline, a draft reopens from the device copy. Drafts expire after 30 days
    on the server and 7 days on the device. Retrying a failed create reuses the same idempotency key, so a double tap or
-   a retry never makes two invoices. (The first version saved drafts but had no way to reopen them; fixed and covered by
-   an end-to-end test.)
+   a retry never makes two invoices. Covered by an end-to-end test (`e2e/app.spec.ts`).
 
 **Measurement:** `events` table with `signup`, `first_invoice_created`, `invoice_sent` (with `createToSendMs` and channels)
 and `third_invoice_in_week_one` (once per business). Activation rate = businesses with `third_invoice_in_week_one` /
@@ -128,5 +127,5 @@ Today 2,400 paying of 80,000 (3%), ≈ ₹500/month each. At 2,00,000 businesses
 | 1. Create never blocked by PDF/background failures | Create transaction only touches Postgres; outbox → queue → worker; failed PDF becomes `failed` with retry | `tests/invoices.test.ts` (outbox row, pdf pending), load demo |
 | 2. Create and send in < 60 s | One-screen flow, samples, autocomplete, WhatsApp; `createToSendMs` measured | Playwright walkthrough timing |
 | 3. Free user never loses access | Limits only in `createInvoice`; reads, PDF, public page, export never plan-checked | `tests/plans.test.ts`, `tests/api.test.ts` |
-| 4. "Paid" only on confirmed payment | Only `recordCapturedPayment` (verified webhook or reconciliation) changes payment status; authorized ≠ paid | `tests/payments.test.ts`, load demo |
+| 4. "Paid" only on confirmed payment | Only `recordCapturedPayment` (verified webhook or reconciliation) can make an invoice "Paid"; authorized ≠ paid. Cash/UPI outside the gateway is "Received (recorded by owner)", never "Paid" | `tests/payments.test.ts`, `tests/gst-and-receipts.test.ts`, load demo |
 | 5. 30 days' notice for price/limit changes | `validatePlanChange` + `schedulePlanVersion` + notices | `tests/plans.test.ts`, `tests/api.test.ts` |

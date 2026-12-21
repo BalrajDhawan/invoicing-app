@@ -2,6 +2,25 @@
 
 Each entry says what the directive or constraint is, what it blocks or forces, what was chosen, and what it costs.
 
+## 0. Cash and UPI paid outside the gateway vs "paid only when confirmed" (directive 4)
+
+- **The conflict:** most small-shop customers pay cash at the counter or by UPI straight to the shop's own QR.
+  No gateway sees that money, so under directive 4 ("paid only when payment is confirmed, never on a guess") the app
+  can never mark those invoices "Paid". Ignoring it would leave the owner's books permanently "unpaid"; letting the
+  owner tick "Paid" would break the directive.
+- **Chosen:** a separate, owner-recorded status. On an invoice, "Record a cash / UPI / bank payment" stores amount,
+  method (cash, UPI to own account, bank transfer), date received and a note in `owner_receipts`, and writes an
+  `owner_receipt_recorded` event (who, what, when). An invoice covered by such receipts becomes
+  **"Received (recorded by owner)"**: violet, never green, never the word "Paid". "Paid" stays reserved for
+  gateway-confirmed money (verified webhook or reconciliation). The home screen counts the two separately:
+  "Paid online this month (gateway-confirmed)" and "Recorded by you this month (cash, UPI, bank)". The customer's page
+  says "Payment received", not "Paid", and offers no Pay button. Mixed cases work: part online, rest in cash →
+  "Received (recorded by owner)"; online covers it all → "Paid".
+- **Cost:** owner-recorded receipts are trusted on the owner's word (no bank-statement matching). They cannot be edited
+  or deleted yet (mistakes need a correction flow, not built), and an invoice with any receipt cannot be cancelled
+  until a removal flow exists. Code: `packages/core/src/payments.ts` (`recordOwnerReceipt`),
+  `packages/core/src/settlement.ts`; tests: `tests/gst-and-receipts.test.ts`, `e2e/round2.spec.ts`.
+
 ## 1. "Creating an invoice is never blocked by a slow PDF or a background failure" → PDF is asynchronous
 
 - **Chosen:** `POST /invoices` commits invoice + lines + counter + an outbox row in one transaction and returns 201.
@@ -29,11 +48,10 @@ Each entry says what the directive or constraint is, what it blocks or forces, w
 
 ## 3a. "Sent" means shared, not created
 
-- The first version called `/send` straight after create, so an invoice showed "Sent · created and sent in 7s" before
-  the owner had shared it. Now create leaves it `issued` ("Not sent"); it becomes `sent` only when the owner taps
-  WhatsApp, Copy link or Email. Time-to-send = the client's **monotonic** form duration (`performance.now()`, dropped
+- Create leaves an invoice `issued` ("Not sent"); it becomes `sent` only when the owner taps WhatsApp, Copy link or
+  Email. Marking it sent at create time would report a send that has not happened. Time-to-send = the client's **monotonic** form duration (`performance.now()`, dropped
   if over 30 minutes) + `sent_at - created_at` on the **server** clock, recorded on the first share only. A wrong
-  phone clock can no longer corrupt it. Cost: a WhatsApp tap is recorded when the link is opened, not when the message
+  phone clock cannot corrupt it. Cost: a WhatsApp tap is recorded when the link is opened, not when the message
   is actually sent inside WhatsApp (which we cannot observe).
 
 ## 3b. Invoice dates are constrained
@@ -43,13 +61,28 @@ Each entry says what the directive or constraint is, what it blocks or forces, w
   past or future FY series. Cost: a back-dated invoice for last FY in the first days of April is refused; a
   configurable grace window (e.g. until the GSTR-1 due date) would be the fix, not built.
 
+## 3d. GST registration: Tax Invoice vs Bill of Supply
+
+- A business with **no GSTIN** is not registered under GST and cannot charge it. Its documents are **"BILL OF SUPPLY"**:
+  no CGST/SGST/IGST lines, no tax in the totals, every line stored at 0 % (the API forces this whatever the client
+  sends), and the PDF says "Supplier is not registered under GST". The create form hides the GST rate per line and
+  shows one line: "You haven't added a GSTIN, so this is a Bill of Supply without GST. Add GSTIN in Settings to charge
+  GST." With a GSTIN (validated, including its check digit and that its first two digits match the business's state)
+  documents are **"TAX INVOICE"** as before. The PDF and the public page always show the supplier's legal name,
+  address, state and GSTIN (or "Not registered under GST"), the customer's GSTIN when known, and the place of supply.
+- **Out of scope:** the **composition scheme**. A composition dealer is registered (has a GSTIN) but may not collect
+  tax and must issue a Bill of Supply with "composition taxable person, not eligible to collect tax on supplies".
+  The app would treat such a business as a normal registered one; supporting it needs a "composition" flag on the
+  business. Also out of scope: exempt and nil-rated supplies by a registered supplier on the same document, reverse
+  charge, exports.
+- Numbering: Bills of Supply and Tax Invoices share the business's gapless FY series.
+
 ## 3c. No sample customer; cancellation by credit note
 
-- Onboarding used to create a "Sample Customer" (with a valid-looking phone number) and prefill it, so the first
-  "Create" issued a real, immutable GST number to a fake customer. Now signup creates only sample items; the first
-  invoice must go to a real customer (added inline), and any customer flagged `is_sample` is rejected by the API.
-- Issued invoices still cannot be edited or deleted (trigger now also blocks DELETE and covers every tax and identity
-  column). **Cancel** issues a credit note for the full amount in its own gapless series (`CN/26-27/000001`) and marks
+- Onboarding creates only sample items, never a sample customer: an invoice to a fake customer would consume a real,
+  immutable GST invoice number. The first invoice must go to a real customer (added inline), and any customer flagged `is_sample` is rejected by the API.
+- Issued invoices cannot be edited or deleted (a trigger blocks UPDATE of every tax, date and identity column, and
+  DELETE). **Cancel** issues a credit note for the full amount in its own gapless series (`CN/26-27/000001`) and marks
   the invoice `void`; allowed only when no payment was received (refund first). Partial credit notes are not built.
 
 ## 3. "Paid only when payment is confirmed" vs a fast, reassuring UI
@@ -59,8 +92,7 @@ Each entry says what the directive or constraint is, what it blocks or forces, w
   never counts. Returning from checkout shows "Confirming your payment with the bank…" and polls; it does not show "Paid".
 - **Cost:** the customer may wait a second or two after paying before "Paid" appears (about 1.8 s in the recorded demo
   walkthrough). If a webhook is lost, the invoice stays unpaid until the next reconciliation run (every 5 minutes in the
-  worker); the public page keeps polling and tells the customer not to pay again instead of offering Pay a second time. Cash / offline payments marked by the shop owner are not built; they would be a separate, clearly labelled
-  "marked paid by you" source, not the gateway path.
+  worker); the public page keeps polling and tells the customer not to pay again instead of offering Pay a second time. Cash / UPI received outside the gateway is recorded separately by the owner (section 0).
 - **Payments we cannot match are never swallowed.** Our `payment_orders` row is written before the gateway call and
   its id travels in the order's notes/receipt; a payment for an order whose id we never stored is matched by the
   signed `orderRef`/`invoiceId` notes. If it still cannot be matched, the webhook answers **503 and the event is not
@@ -108,8 +140,8 @@ Each entry says what the directive or constraint is, what it blocks or forces, w
 - **Measured, same machine and content** (`scripts/chrome-pdf-bench.ts`, `docs/load-results/pdf-bench.json`):
   pdfkit p50 ~91 ms per invoice; **warm** Chromium (browser reused, new page per invoice) p50 ~50 ms, with the
   browser tree at ~600 MB PSS. **So the library is not faster per render than a warm browser** for a simple invoice;
-  an earlier version of the docs claimed ~25x on the basis of typical published Chrome figures, and that claim was
-  wrong. The library wins on memory (tens of MB per thread vs ~600 MB per warm browser), image size, and having no
+  typical published Chrome figures (seconds per render) come from setups that launch a browser per render or render many
+  pages at once, which is not what was measured here. The library wins on memory (tens of MB per thread vs ~600 MB per warm browser), image size, and having no
   browser processes to pool, supervise and restart. In the 512 MB container test the whole app (web + API +
   in-process worker with one PDF thread) peaked at ~241 MiB; a warm Chromium would not fit alongside it.
 - **Devanagari shaping — honest result:** checked visually at 300 dpi (`docs/pdf-check/sample-1.png`). pdfkit (via

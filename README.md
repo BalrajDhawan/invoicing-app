@@ -1,55 +1,111 @@
-# Parchi: GST invoicing for small businesses (case study)
+# Parchi: GST invoicing for small businesses
 
-A working invoicing app for Indian small businesses: create a GST invoice in under a minute, send it on WhatsApp,
-let the customer pay from a link, and see "Paid" only when the payment gateway confirms it. Built for **Case 2: the
-invoicing app** — month-end bursts, asynchronous PDFs, idempotent creates, payments that are never recorded twice.
+Create a GST invoice in under a minute, send it on WhatsApp, let the customer pay from a link, and see "Paid" only
+when the payment gateway confirms it. A case study for **Case 2: the invoicing app** (month-end bursts, asynchronous
+PDFs, idempotent creates, payments never recorded twice).
 
-- **Backend:** Fastify + Postgres (plain SQL), transactional outbox, Postgres job queue, PDF workers on threads
-- **Frontend:** Next.js (App Router), mobile-first, Tailwind
-- **Infra plan:** AWS (CloudFront/WAF, ECS Fargate, RDS Multi-AZ + replica, SQS, S3) — see [docs/INFRA.md](docs/INFRA.md)
+## 1. Live demo
 
-> The payment gateway in this build is a **mock** (no Razorpay keys were available). It follows Razorpay's webhook
-> format and signature scheme and can duplicate, reorder and drop webhooks on purpose. See [docs/TRADEOFFS.md](docs/TRADEOFFS.md#4-mock-payment-gateway-instead-of-razorpay).
+**https://parchi-6no0.onrender.com** · log in as **demo@parchi.test / password123** (a GST-registered Pune provision
+store with two months of invoices), or **free@parchi.test / password123** (an unregistered tailoring shop on the Free
+plan, issuing Bills of Supply), or sign up as a new business.
 
-## Live demo
+> Free hosting tier: the first request after a quiet spell can take **about 50 seconds** while the instance wakes up.
+> Payments use a clearly labelled **mock payment gateway** (no real money). All business names, GSTINs and phone
+> numbers in the demo data are fictitious.
 
-**https://parchi-6no0.onrender.com** (Render free tier, deployed from this branch with `render.yaml`).
+## 2. Walkthrough
 
-- The free instance **sleeps when idle**: the first request after a while can take **about 50 seconds** while it wakes up. After that it responds normally.
-- Payments use the **mock payment gateway** (clearly labelled test checkout, no real money). Pay from an invoice's customer link to see "Paid" appear after the signed webhook arrives.
-- Sign up as a new business, or log in to the demo tenant seeded on first start (`SEED_ON_START=true` in `render.yaml`): **demo@parchi.test / password123**.
-- One small instance runs the web app, the API and the worker together, and its disk is ephemeral (stored PDFs are re-rendered on demand after a restart). Production would run these as separate services (see [docs/INFRA.md](docs/INFRA.md)).
+**Loom walkthrough: coming soon**
 
-## Demo
+![Walkthrough: create, share on WhatsApp, customer pays, Paid, PDF](docs/demo/walkthrough.gif)
 
-- **Walkthrough video** (Playwright, mobile viewport, ~0.6 MB webm): [docs/demo/walkthrough.webm](docs/demo/walkthrough.webm)
-  — signup → create an invoice (new customer with a Hindi name added inline, inter-state IGST) → tap WhatsApp (marks
-  it sent) → public invoice page → pay via the mock gateway → "Paid" → PDF download.
-- **Screenshots:** [docs/demo/](docs/demo/) (`01-signup.png` … `11-dashboard.png`, plus `desktop-*.png`). Timings in [docs/demo/timings.json](docs/demo/timings.json): the scripted run from opening the form to tapping WhatsApp took about 3.5 s with 45 ms per keystroke. That is a machine, not a person; how real users are measured is in [docs/PRODUCT.md](docs/PRODUCT.md#the-under-60-seconds-flow-and-how-it-is-measured).
-- **PDF with Devanagari and ₹:** [docs/pdf-check/sample.pdf](docs/pdf-check/sample.pdf), render [sample-1.png](docs/pdf-check/sample-1.png).
-- **Load demo results:** [docs/LOAD_TEST.md](docs/LOAD_TEST.md) — 500 invoices created at once, app stays usable, no payment recorded twice.
+Signup → create an invoice (new inter-state customer added inline, IGST) → tap WhatsApp (marks it sent) → customer
+page → pay through the mock gateway → "Paid" → download the PDF. Full-size recording:
+[docs/demo/walkthrough.webm](docs/demo/walkthrough.webm); screenshots in [docs/demo/](docs/demo/).
 
-| Create (mobile) | Share | Customer page | Paid |
-|---|---|---|---|
-| ![](docs/demo/03-new-invoice-filled.png) | ![](docs/demo/04-invoice-created-share.png) | ![](docs/demo/06-public-invoice.png) | ![](docs/demo/10-app-invoice-paid.png) |
+## 3. The five directives
 
-![Desktop dashboard](docs/demo/desktop-dashboard.png)
+| Directive | How it is met | Where |
+|---|---|---|
+| 1. Creating an invoice is never blocked by a slow PDF or a background failure | One Postgres transaction (invoice, lines, gapless number, outbox row) returns 201; PDFs, email and reminders run later in the worker; the Download PDF button waits with "Preparing PDF…" | `packages/core/src/invoices.ts`, `apps/worker/`; `tests/invoices.test.ts`, `e2e/round2.spec.ts` |
+| 2. Create and send in under 60 seconds | One screen, saved customers and items with inline create, live GST totals, autosaved drafts, WhatsApp-first sharing; time from opening the form to the first share is recorded per invoice | `apps/web/app/app/invoices/new/`; `e2e/app.spec.ts`, `docs/demo/timings.json` |
+| 3. A free user never loses access | The plan limit gates only creating; list, PDF, public page and CSV export always work, including after a downgrade | `packages/core/src/invoices.ts`; `tests/plans.test.ts`, `tests/api.test.ts` |
+| 4. "Paid" only when payment is confirmed | Only a signature-verified webhook or reconciliation against the gateway can mark an invoice "Paid"; each gateway payment is counted once. **Cash or UPI paid outside the gateway** is recorded by the owner as a separate status, "Received (recorded by owner)", never shown as "Paid" and counted apart | `packages/core/src/payments.ts`, `settlement.ts`; `tests/payments.test.ts`, `tests/gst-and-receipts.test.ts`; [TRADEOFFS §0](docs/TRADEOFFS.md) |
+| 5. 30 days' notice for price or limit changes | A plan change for existing users is rejected unless it takes effect 30+ days later; a notice is stored and sent to every affected business | `packages/core/src/plans.ts`; `tests/plans.test.ts` |
+
+GST: a business with a GSTIN issues Tax Invoices (CGST+SGST or IGST); without one it issues **Bills of Supply** with
+no GST ([TRADEOFFS §3d](docs/TRADEOFFS.md)).
+
+## 4. Load results
+
+500 invoices created at once while the app stays usable and no payment is recorded twice (`npm run load:demo`,
+latest run, from [docs/load-results/latest.json](docs/load-results/latest.json)):
+
+| Measure | Result |
+|---|---|
+| Invoices | 500 created at once (480 for one business, 20 for four others) + 60 concurrent duplicate retries, all 201, 500 gapless numbers |
+| Concurrency | all 500 requests in flight together, plus 4 readers polling the list and dashboard every 50 ms |
+| Create latency, p50 / p95 | small businesses 235 / 274 ms; the business sending 480 at once 5.2 / 6.0 s (queued on its gapless counter) |
+| List latency during the burst, p95 | 50.5 ms, 0 errors (4.5 ms before the burst) |
+| Duplicate webhooks sent vs payments recorded | 2,960 deliveries (duplicated, shuffled, replayed) for 220 unique payments → 220 recorded, none twice (20 via reconciliation) |
+| PDF queue drain time | 19.9 s for 500 PDFs |
+| Max PDF latency | 13.7 s (target 30 s) |
+| Machine | 4 vCPU development VM, 16 GB, everything on one box; **not the hosted app**. The k6 script for production scale (`load/k6/month-end.js`) is included but has not been run against production. |
+
+![Terminal recording of npm run load:demo](docs/demo/load-demo.svg)
+
+Method and every check: [docs/LOAD_TEST.md](docs/LOAD_TEST.md). Recording: [docs/demo/load-demo.cast](docs/demo/load-demo.cast).
+
+## 5. Known gaps
+
+The Razorpay adapter has not been run against Razorpay (no keys); k6 has not been run at production scale; the free
+hosting tier sleeps, has one instance and an ephemeral disk; credit notes are full-value only; e-invoicing (IRN) and the
+composition scheme are not built. Full list and how everything was verified: **[docs/VERIFICATION.md](docs/VERIFICATION.md)**.
+
+## How I built this
+
+I (Balraj) designed this and reviewed it; **Claude Code (Opus)** wrote the implementation from that design.
+
+Decided before any code was written:
+
+- **Stack:** Next.js (App Router) web app, Fastify API, Postgres with plain SQL, TypeScript monorepo.
+- **PDFs with a library (pdfkit), not headless Chrome.** I had previously designed a Puppeteer-in-Lambda PDF service.
+  At 2,500 invoices a minute, Chrome would need 60+ concurrent renders of roughly 400 MB each; a library renders in
+  milliseconds per page on a worker thread. Measured here: pdfkit takes about 80–100 ms per invoice; a warm Chromium
+  page renders this simple invoice in about 50 ms but holds about 600 MB, so the choice rests on memory and operations
+  more than on speed ([SCALING](docs/SCALING.md)).
+- **Queue:** Postgres `FOR UPDATE SKIP LOCKED` for the build, SQS in production.
+- **Outbox + idempotency keys** so creating an invoice is one transaction and retries never duplicate.
+- **"Paid" only from a verified webhook** (or reconciliation against the gateway).
+
+Reviewed by an independent AI review session and by my own manual testing of the live app. Concrete changes that
+came out of review:
+
+- Payment currency and order checks (a non-INR payment is stored as a mismatch, not applied); refunds and disputes.
+- A captured payment could be lost if the app crashed between creating a gateway order and saving it; orders are now
+  saved first and unmatched webhooks are retried instead of dropped. Reconciliation catches up after long outages.
+- Drafts were saved but could not be reopened; they can now be resumed from home and the new-invoice page.
+- A misleading "Sent · created and sent in 7s" label appeared before anything was shared; "sent" now means shared.
+- Memory on the free tier (about 500 MB of 512): compiled server code and a standalone Next.js server, now about 240 MiB at peak.
+- A silent "Create invoice" click when a new customer was typed but not saved; now there is always a message and focus.
+- Download PDF opened raw JSON while the PDF was being re-rendered; it now waits and downloads.
+- GST: a business without a GSTIN now issues a Bill of Supply with no GST.
+- Also: the onboarding sample customer used up a real GST invoice number, invoice dates were not validated, admin
+  routes were reachable on the public URL, cash/UPI payments had no place to go, and the GST rate list was out of date.
 
 ## Run it
 
-### One command with Docker
+**Docker (one command):**
 
 ```bash
 docker compose up --build
 ```
 
-Open http://localhost:3000. Seed data is loaded on first start: log in as **demo@parchi.test / password123**
-(a "big tenant" with 600 invoices), **free@parchi.test** (free plan, near its limit) or sign up as a new business.
-Compose runs `db` (Postgres 16), `app` (Next.js + API) and `worker` (outbox relay, PDF threads, notifications, scheduler).
+Open http://localhost:3000 and log in as demo@parchi.test / password123. Compose runs Postgres, the web app + API, and
+the worker (outbox relay, PDF threads, notifications, scheduler).
 
-### Without Docker (local Postgres)
-
-Requires Node 22+ and Postgres 16 running locally.
+**Without Docker** (Node 22+, Postgres 16 running locally):
 
 ```bash
 npm install
@@ -63,80 +119,45 @@ createdb invoicing && createdb invoicing_test
 npm run dev
 ```
 
-`npm run dev` copies `.env.example` to `.env` if missing, then starts the API (http://localhost:4000, runs migrations),
-the worker and the web app (http://localhost:3000). Optional sample data:
+`npm run dev` creates `.env` from `.env.example` if needed and starts the API (:4000, applies migrations), the worker
+and the web app (:3000). Sample data:
 
 ```bash
 npm run seed
 ```
 
-### Tests
+**Checks:**
 
 ```bash
-npm test
-```
-
-62 vitest tests against a real Postgres (`DATABASE_URL_TEST`, the schema is recreated on each run): idempotent create
-under concurrency, gapless numbering under concurrency with forced rollbacks, invoice date rules, duplicate and
-out-of-order webhooks, unknown orders retried instead of dropped, signed-notes recovery, currency mismatch, refunds and
-lost disputes, reconciliation watermark after an outage, overpayment, credit-note cancel, free-plan limit gates create
-but not read (service and HTTP), the 30-day notice rule, production config refusal, login throttling, tax math, FY
-boundary, queue fairness / leases / dead-letter / SKIP LOCKED, storage create-if-absent, signed links, tenant isolation.
-
-End-to-end (Playwright, mobile + desktop) against the compiled API and the standalone Next.js server:
-
-```bash
-npm run build
+npm run lint && npm run typecheck && npm test
 ```
 
 ```bash
-npm run test:e2e
+npm run build && npm run test:e2e
 ```
-
-Covers create with validation errors and focus, an unsaved inline customer blocking create with a message, share
-marks sent, public pay through the mock gateway, resuming a draft, the free-plan limit message, cancel with a credit
-note, and axe accessibility checks. Lint: `npm run lint` (ESLint + typescript-eslint + React hooks rules). CI
-(`.github/workflows/ci.yml`) runs typecheck, lint, vitest, the build, the Playwright suite and a Docker build on
-every pull request.
-
-### Load demo
 
 ```bash
 npm run load:demo
 ```
 
-Fires 500 creates at once (with deliberate retries and conflicting retries) while readers poll the list and dashboard
-and payment webhooks arrive duplicated and out of order. Asserts 500 invoices, 500 unique gapless numbers, payments
-recorded == unique gateway payments, reconciliation recovers dropped webhooks, all PDFs under 30 s. Writes
-[docs/LOAD_TEST.md](docs/LOAD_TEST.md) and [docs/load-results/](docs/load-results/). Starts the API and worker itself
-if they are not running. The production-scale k6 script is [load/k6/month-end.js](load/k6/month-end.js) (not run here).
+The load demo uses the API at `API_URL` or starts the API and worker itself.
 
-### Demo video
+## Hosting
 
-```bash
-npm run demo:video
-```
+`render.yaml` is a Render Blueprint that deploys the `main` branch on every push: one Docker web service (Next.js +
+API + an in-process worker loop; PDFs still render on a worker thread) and a free Postgres. In production mode the app
+refuses to start with default secrets or non-Secure cookies, and admin and metrics routes are not exposed on the
+public URL. `.github/workflows/keep-warm.yml` pings `/health` every 10 minutes during the review window to reduce cold
+starts (GitHub may delay scheduled runs). Production layout, deploys, backups and costs: [docs/INFRA.md](docs/INFRA.md).
 
-Needs the stack running (web on :3000). Writes the video, screenshots and timings to `docs/demo/`.
+## Documentation
 
-## Hosting (Render free tier)
-
-`render.yaml` is a Blueprint for **one public URL**: a single Docker web service running Next.js + the API + the
-worker loop in-process (`WORKER_IN_PROCESS=true`; PDFs still render on worker threads), plus Render free Postgres.
-
-1. New → Blueprint → select this repo. Render creates `parchi-db` and the `parchi` web service.
-2. After the first deploy, set `PUBLIC_BASE_URL` to the service URL (e.g. `https://parchi.onrender.com`) so share links
-   point at it, and redeploy. Secrets (`SESSION_SECRET`, `PUBLIC_LINK_SECRET`, `ADMIN_TOKEN`,
-   `MOCK_GATEWAY_WEBHOOK_SECRET`) are generated by Render.
-3. Seed data (300 invoices for the demo tenant) loads on first start (`SEED_ON_START=true`).
-
-Limits of the free tier, stated plainly: the service **sleeps when idle** (first request after a sleep takes tens of
-seconds), it is one small instance, and its disk is ephemeral (stored PDFs vanish on restart and are re-rendered on
-demand). Memory was checked with the production image under `docker run -m 512m` using these settings: peak 241 MiB
-during a 300-invoice burst (see [docs/INFRA.md](docs/INFRA.md#memory-budget-single-service-hosting)). In production
-mode the app refuses to start with default secrets or non-Secure cookies; admin and metrics routes are not exposed
-on the public URL. Production runs web, API and workers as separate services with S3 storage. Zero downtime cannot be
-demonstrated on this tier.
+- [Architecture](docs/ARCHITECTURE.md): high-level design, create / payment / scheduled flows, data model, API list, observability
+- [Scaling](docs/SCALING.md): today vs 12-month numbers, PDF library vs Chrome, fairness, Postgres, storage, autoscaling
+- [Infrastructure](docs/INFRA.md): AWS layout, deploys, backups and DR, financial-year-end runbook, cost model, hosting limits
+- [Product](docs/PRODUCT.md): activation, revenue, the under-60-seconds flow and how it is measured
+- [Trade-offs](docs/TRADEOFFS.md): every directive that constrained a choice (cash/UPI first), GST document types, the Devanagari PDF result
+- [Assumptions](docs/ASSUMPTIONS.md), [ADRs](docs/adr/), [Load test](docs/LOAD_TEST.md), [Verification and known gaps](docs/VERIFICATION.md)
 
 ## Repository map
 
@@ -144,7 +165,7 @@ demonstrated on this tier.
 apps/
   api/        Fastify API: routes/ (auth, app, public, webhooks, mock-gateway, admin, ops), per-tenant create limiter
   worker/     Outbox relay, job runner (PDF thread pool + other slots), scheduler, worker /metrics
-  web/        Next.js app: /app (dashboard, invoices, create, settings), /i/[token] public page, mock checkout
+  web/        Next.js app: /app (home, invoices, create, settings), /i/[token] customer page, mock checkout
 packages/
   shared/     Types, zod schemas, money (paise), GST tax math, FY invoice numbers, pdfkit template + Noto fonts
   core/       DB pools, SQL migrations, create transaction, outbox, job queue, payments, plans, storage, gateways, metrics
@@ -152,14 +173,5 @@ scripts/      seed, load-demo, demo-video, pdf-devanagari-check, chrome-pdf-benc
 tests/        vitest suites (real Postgres)
 e2e/          Playwright end-to-end tests
 load/k6/      production-scale k6 script
-docs/         architecture, scaling, infra, product, trade-offs, assumptions, ADRs, load test, demo assets
+docs/         architecture, scaling, infra, product, trade-offs, assumptions, ADRs, load test, verification, demo assets
 ```
-
-## Documentation
-
-- [Architecture](docs/ARCHITECTURE.md): HLD, create / payment / scheduled flows, data model, API list, observability
-- [Scaling](docs/SCALING.md): today vs 12-month numbers, PDF library vs Chrome, fairness, Postgres, storage, autoscaling
-- [Infrastructure](docs/INFRA.md): AWS layout, deploys, backups/DR, financial-year-end runbook, cost model
-- [Product](docs/PRODUCT.md): activation, revenue, the under-60-seconds flow and how it is measured
-- [Trade-offs](docs/TRADEOFFS.md): every directive that constrained a choice, and the Devanagari PDF result
-- [Assumptions](docs/ASSUMPTIONS.md), [ADRs](docs/adr/), [Load test](docs/LOAD_TEST.md), [Status](STATUS.md)

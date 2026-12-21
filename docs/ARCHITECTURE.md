@@ -165,7 +165,8 @@ sequenceDiagram
 ```
 
 Invoice state machine: `draft` (separate unnumbered table) → `issued` (created, "Not sent") → `sent` (owner shared
-it) → `partially_paid` → `paid`; `overdue` is derived (due date passed and not fully paid); `void` = cancelled with a
+it) → `partially_paid` → `paid` (gateway-confirmed) or `received` (covered by owner-recorded cash/UPI/bank receipts,
+shown as "Received (recorded by owner)", never "Paid"); one rule computes it (`packages/core/src/settlement.ts`); `overdue` is derived (due date passed and not fully paid); `void` = cancelled with a
 credit note (only when nothing was paid). Only `recordCapturedPayment` moves an invoice up to `partially_paid`/`paid`,
 and only `recordRefund` (refunds, lost disputes) moves it back down. Issued invoices are immutable: a DB trigger blocks
 UPDATE of identity, date and tax columns, and DELETE.
@@ -215,6 +216,7 @@ erDiagram
   invoices ||--o{ payment_orders : "checkout"
   payment_orders ||--o{ payments : "captured payments"
   invoices ||--o{ payments : "amount_paid = sum"
+  invoices ||--o{ owner_receipts : "cash/UPI/bank recorded by owner"
   businesses ||--o{ idempotency_keys : "UNIQUE(business_id, key)"
   plan_versions ||--o{ plan_change_notices : "30-day notices"
   businesses ||--o{ plan_change_notices : notified
@@ -275,7 +277,7 @@ All app routes need the session cookie and are scoped by the session's `business
 
 | Method & path | Purpose |
 |---|---|
-| `POST /auth/signup` | Create business + user + sample customer/items, set session cookie |
+| `POST /auth/signup` | Create business + user + two sample items, set session cookie |
 | `POST /auth/login`, `POST /auth/logout`, `GET /auth/me` | Session |
 | `PATCH /business` | Business details, GST defaults, prefix, UPI |
 | `GET /plan`, `POST /plan` | Effective plan, usage, upcoming changes; demo plan switch |
@@ -289,6 +291,8 @@ All app routes need the session cookie and are scoped by the session's `business
 | `GET /invoices/:id/pdf` | PDF (202 while preparing), never plan-gated |
 | `POST /invoices/:id/pdf/retry` | Retry a failed PDF |
 | `POST /invoices/:id/cancel` | Cancel with a credit note (own gapless series); 409 if any payment was received |
+| `POST /invoices/:id/receipts` | Record cash / UPI / bank money received outside the gateway (audited; never "Paid") |
+| `PATCH /customers/:id` | Update a customer's email / phone (e.g. to send an invoice by email) |
 | `GET /invoices/export.csv` | Export, always available |
 | `GET /dashboard`, `GET /activation` | Dashboard numbers; this business's activation events |
 | `GET /public/invoices/:token` | Public invoice data (signed token) |

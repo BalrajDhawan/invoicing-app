@@ -17,13 +17,22 @@ Made without being able to ask. Each one is easy to change.
    same-state. Export / SEZ / reverse charge are out of scope.
 4. **Rounding:** tax is computed per line and rounded half-up to the paisa, then summed. No rounding of the invoice
    total to the nearest rupee.
-5. **GST rates offered:** 0, 0.25, 3, 5, 12, 18, 28, 40%. Rates were restructured in 2025 (main slabs 5/18/40); legacy
-   12/28 are kept selectable because invoices for older periods and some goods may still need them. Default 18%,
-   configurable per business.
+5. **GST rates offered:** GST 2.0 rationalised rates from 22 September 2025: main slabs 0, 5, 18 and 40 %, plus 0.25 %
+   and 3 % for specific goods. The dropdown (one list, shared by the invoice form and Settings) shows these in
+   ascending order: 0, 0.25, 3, 5, 18, 40 %. The legacy 12 % and 28 % slabs stay selectable under a separate "Older
+   rates" group, because credit notes and corrections for supplies made before the change, and a few transitional
+   items, can still need them; the API also accepts them. Default rate is configurable per business.
+5a. **No GSTIN = unregistered = Bill of Supply** with no GST at all (see TRADEOFFS 3d). The composition scheme is out
+   of scope. GSTINs are validated for format, check digit and state prefix.
 6. **Quantity** up to 3 decimals; money is integer paise everywhere (DB `bigint`, JS `number`, safe below 2^53).
 7. **Free plan limit:** 20 new invoices per calendar month (IST). Pro: ₹499/month, unlimited, no branding,
    reminders. These numbers are placeholders for the pricing team; they live in `plan_versions`.
 7a. **No sample customer at onboarding** (only sample items), so the first invoice is always to a real customer.
+7b. **Seed and demo data are fictitious:** shop and customer names are generic Indian business names, phone numbers
+   follow the obviously made-up pattern 98000 00xxx, and GSTINs use the textbook PAN `ABCDE1234F` (or sequential
+   `AAAF?000?` PANs) with a correct check digit so they pass validation without belonging to anyone.
+7c. **Owner-recorded receipts** (cash, UPI to the shop's own account, bank transfer) are taken on the owner's word and
+   kept apart from gateway payments (see TRADEOFFS 0).
 8. **"Draft"** in the brief's state machine is an unnumbered, mutable row in `invoice_drafts` (autosaved). Creating
    the invoice gives it a number and makes it immutable with status `issued`; "Send" moves it to `sent`. So the actual
    machine is `draft (separate table) → issued → sent → partially_paid → paid`, plus `overdue` derived from the due

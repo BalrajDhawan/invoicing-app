@@ -33,9 +33,8 @@ Measured on the 4 vCPU development VM with the same invoice content (`npx tsx sc
 | Memory | **~600 MB PSS** for the browser process tree with one page | tens of MB per worker thread (worker with 3 threads ~220 MB RSS incl. Node itself; API + 1 thread in the 512 MB test ~190 MB) |
 | Process model | separate browser processes; crashes, leaks and zombie pages must be supervised; pool sizing per instance | a function call on a worker thread inside the existing worker process |
 
-**Correction to the first version of this document:** it quoted "typical" Chrome figures of 2–3 s per render and
-claimed the library was ~25x faster. The benchmark does not support that: for a simple one-page invoice a **warm**
-Chromium page is as fast as or faster than pdfkit. The 2–3 s figures come from setups that launch a browser per
+**What the benchmark shows:** for a simple one-page invoice a **warm** Chromium page is as fast as or faster than
+pdfkit, so the case for the library is not per-render speed. The 2–3 s figures come from setups that launch a browser per
 render, load web fonts over the network or run many pages concurrently on small instances; none of that was measured
 here. What the measurements do support is **memory and operational cost**: one warm Chromium needs roughly
 600 MB before any concurrency, while a pdfkit thread needs tens of MB. Capacity at the target burst:

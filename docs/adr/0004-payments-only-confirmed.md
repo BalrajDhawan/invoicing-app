@@ -18,4 +18,5 @@ redeliveries before any work. `payment.authorized` is stored but never counted. 
 - Duplicates, reordering and concurrent deliveries cannot double count (tested, and asserted in the load demo with
   ~3,000 deliveries).
 - If webhooks stop arriving, invoices stay unpaid until reconciliation (every 5 min) — slower, never wrong.
-- Offline/cash payments need a separate, explicit owner action (not built).
+- Cash and UPI received outside the gateway are recorded by the owner as a separate status, "Received (recorded by
+  owner)", which never shows as "Paid" (see TRADEOFFS section 0).
