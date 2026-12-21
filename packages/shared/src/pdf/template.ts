@@ -231,10 +231,13 @@ export function renderInvoicePdf(data: PdfInvoiceData): Promise<Buffer> {
     }
 
     // Signature block (rule 46 asks for the supplier's signature or digital signature on the tax invoice).
-    const sigY = Math.max(doc.y + 30, doc.page.height - 150);
-    text(`For ${data.business.name}`, left + width * 0.55, sigY, { width: width * 0.45, align: 'right', bold: true, size: 9 });
-    doc.moveTo(left + width * 0.7, sigY + 42).lineTo(right, sigY + 42).strokeColor('#a1a1aa').lineWidth(0.5).stroke();
-    text('Authorised signatory', left + width * 0.55, sigY + 46, { width: width * 0.45, align: 'right', size: 8 });
+    // Left-aligned inside a right-hand box: pdfkit cannot right-align mixed-script runs (they overlap).
+    const sigY = Math.max(doc.y + 30, doc.page.height - 160);
+    const sigX = left + width * 0.65;
+    text('For', sigX, sigY, { width: width * 0.35, size: 8 });
+    text(data.business.name, sigX, sigY + 11, { width: width * 0.35, bold: true, size: 9 });
+    doc.moveTo(sigX, sigY + 56).lineTo(right, sigY + 56).strokeColor('#a1a1aa').lineWidth(0.5).stroke();
+    text('Authorised signatory', sigX, sigY + 60, { width: width * 0.35, size: 8 });
 
     // Footer is drawn inside the bottom margin; zero the margin so pdfkit does not add a page.
     doc.page.margins.bottom = 0;

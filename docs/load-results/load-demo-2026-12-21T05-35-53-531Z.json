@@ -1,5 +1,5 @@
 {
-  "runAt": "2026-12-21T05:29:36.703Z",
+  "runAt": "2026-12-21T05:36:24.128Z",
   "machine": {
     "cpus": 4,
     "cpuModel": "Intel(R) Xeon(R) Processor @ 2.10GHz",
@@ -32,35 +32,35 @@
     "throughputPerSec": 200.7,
     "latencyMs": {
       "n": 480,
-      "p50": 1372,
-      "p95": 2260.9,
-      "p99": 2339.9,
-      "max": 2356.5
+      "p50": 1354.9,
+      "p95": 2264.8,
+      "p99": 2335.9,
+      "max": 2353.5
     }
   },
   "create": {
-    "burstWallMs": 5749,
-    "throughputPerSec": 87,
+    "burstWallMs": 5361,
+    "throughputPerSec": 93.3,
     "latencyMs": {
       "n": 500,
-      "p50": 4486.9,
-      "p95": 5555.7,
-      "p99": 5661.5,
-      "max": 5697.9
+      "p50": 4273.2,
+      "p95": 5129.7,
+      "p99": 5234.4,
+      "max": 5267.8
     },
     "bigTenantLatencyMs": {
       "n": 480,
-      "p50": 4522.2,
-      "p95": 5567.2,
-      "p99": 5661.8,
-      "max": 5697.9
+      "p50": 4298.7,
+      "p95": 5134.5,
+      "p99": 5240.5,
+      "max": 5267.8
     },
     "smallTenantsLatencyMs": {
       "n": 20,
-      "p50": 231,
-      "p95": 283.4,
-      "p99": 283.5,
-      "max": 283.5
+      "p50": 229.7,
+      "p95": 251.9,
+      "p99": 256.1,
+      "max": 256.1
     },
     "statusCounts": {
       "201": 500
@@ -69,17 +69,17 @@
   "reads": {
     "baselineMs": {
       "n": 60,
-      "p50": 3.5,
-      "p95": 5.4,
-      "p99": 9.4,
-      "max": 9.4
+      "p50": 2.9,
+      "p95": 4.7,
+      "p99": 9.5,
+      "max": 9.5
     },
     "duringBurstMs": {
-      "n": 1067,
-      "p50": 6.9,
-      "p95": 46,
-      "p99": 72.8,
-      "max": 145.4
+      "n": 996,
+      "p50": 6.8,
+      "p95": 43.4,
+      "p99": 68.4,
+      "max": 139.3
     },
     "errors": 0
   },
@@ -90,7 +90,7 @@
     "extraReplays": 1480,
     "droppedWebhookPayments": 20,
     "nonOkWebhookResponses": 0,
-    "paymentsPhaseMs": 5772,
+    "paymentsPhaseMs": 5379,
     "recorded": 220,
     "uniqueGatewayPayments": 220,
     "bySource": [
@@ -119,34 +119,34 @@
     ]
   },
   "pdf": {
-    "drainMsFromBurstStart": 16688,
+    "drainMsFromBurstStart": 15665,
     "latencyMs": {
       "n": 500,
-      "p50": 5284.6,
-      "p95": 10414.8,
-      "p99": 10861.5,
-      "max": 10969.2
+      "p50": 4776.4,
+      "p95": 9894.8,
+      "p99": 10305.4,
+      "max": 10390.1
     },
     "bigTenantLatencyMs": {
       "n": 480,
-      "p50": 5531.2,
-      "p95": 10449.9,
-      "p99": 10894.9,
-      "max": 10969.2
+      "p50": 4986.4,
+      "p95": 9920.7,
+      "p99": 10326.4,
+      "max": 10390.1
     },
     "smallTenantsLatencyMs": {
       "n": 20,
-      "p50": 593.7,
-      "p95": 1057.3,
-      "p99": 1156,
-      "max": 1156
+      "p50": 635.7,
+      "p95": 1099.3,
+      "p99": 1115.3,
+      "max": 1115.3
     },
     "renderMsPerPdf": {
       "n": 500,
-      "p50": 83,
-      "p95": 141,
-      "p99": 167,
-      "max": 185
+      "p50": 76,
+      "p95": 143,
+      "p99": 169,
+      "max": 192
     },
     "targetSeconds": 30
   },
@@ -187,12 +187,12 @@
           "seq": "1..5"
         },
         {
-          "n": 5,
-          "seq": "1..5"
-        },
-        {
           "n": 480,
           "seq": "1..480"
+        },
+        {
+          "n": 5,
+          "seq": "1..5"
         }
       ]
     },
@@ -258,7 +258,7 @@
       "ok": true
     },
     "maxPdfLatencyUnder30s": {
-      "maxSeconds": 10.97,
+      "maxSeconds": 10.39,
       "targetSeconds": 30,
       "ok": true
     },
@@ -267,18 +267,18 @@
       "ok": true
     },
     "readsStayFastDuringBurst": {
-      "p95Ms": 46,
+      "p95Ms": 43.4,
       "maxAllowedMs": 500,
       "errors": 0,
       "ok": true
     },
     "smallTenantCreatesNotBlocked": {
-      "p95Ms": 283.4,
+      "p95Ms": 251.9,
       "maxAllowedMs": 2000,
       "ok": true
     },
     "smallTenantPdfsNotStarved": {
-      "maxSeconds": 1.16,
+      "maxSeconds": 1.12,
       "maxAllowedSeconds": 10,
       "ok": true
     }

@@ -121,6 +121,8 @@ Each entry says what the directive or constraint is, what it blocks or forces, w
      Fixed by splitting each string into script runs and switching fonts per run (`splitScriptRuns`).
   2. Remaining cosmetic issue: in mixed-script lines the Devanagari run sits slightly higher than the Latin run,
      because pdfkit positions each run by its font's ascent. Readable, but not typographically perfect. Not fixed.
+     Related: pdfkit cannot right-align a string made of several font runs (the runs overlap), which showed up in
+     the signature block ("For <Devanagari business name>"); mixed-script text is therefore always left-aligned.
   3. Not tested: other Indic scripts (Tamil, Bengali, Gujarati…), right-to-left text, and complex Devanagari edge cases
      beyond the sample. **Fallback (documented, not built):** a small pool of headless Chrome workers used only for
      templates or scripts that the library cannot shape correctly, selected per invoice by script detection, so the

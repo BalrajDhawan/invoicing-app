@@ -15,10 +15,10 @@ _Last updated: 2026-12-21 (after the independent review). Branch: `claude/charmi
 | Production image under `docker run -m 512m` with the Render settings | peak **241 MiB** during seed + 300-invoice burst + ~600 PDFs; no OOM |
 
 Load demo, final run (4 vCPU / 16 GB VM, everything on one box; full table in [docs/LOAD_TEST.md](docs/LOAD_TEST.md)):
-phase 0 (480 creates for one business, nothing else running) 2.39 s (201/s); main burst of 500 creates 5.75 s, all 201;
-small businesses' create p50 231 ms / p95 283 ms; reads during the burst p50 6.9 ms / p95 46 ms, 0 errors; payments
+phase 0 (480 creates for one business, nothing else running) 2.39 s (201/s); main burst of 500 creates 5.36 s, all 201;
+small businesses' create p50 230 ms / p95 252 ms; reads during the burst p50 6.8 ms / p95 43 ms, 0 errors; payments
 recorded 220 == 220 unique gateway payments (20 via reconciliation; reconciliation checked exactly 220); PDF queue
-drained in 16.7 s, max PDF latency 11.0 s (target 30 s), small businesses' max PDF latency 1.16 s.
+drained in 15.7 s, max PDF latency 10.4 s (target 30 s), small businesses' max PDF latency 1.12 s; render p50 76 ms.
 
 ## Review response
 
