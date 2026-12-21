@@ -22,7 +22,7 @@ function Stat({ label, value, sub, tone }: { label: string; value: string; sub?:
   return (
     <Card className="p-4">
       <div className="text-xs font-medium text-zinc-500">{label}</div>
-      <div className={`tabular mt-1 text-xl font-semibold ${tone === 'red' ? 'text-red-600' : tone === 'green' ? 'text-emerald-700' : 'text-zinc-900'}`}>
+      <div className={`tabular mt-1 truncate text-lg font-semibold sm:text-xl ${tone === 'red' ? 'text-red-600' : tone === 'green' ? 'text-emerald-700' : 'text-zinc-900'}`}>
         {value}
       </div>
       {sub && <div className="mt-0.5 text-xs text-zinc-500">{sub}</div>}
@@ -56,7 +56,7 @@ export default function DashboardPage() {
       )}
 
       {isLoading || !data ? (
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3">
           {Array.from({ length: 4 }).map((_, i) => (
             <Card key={i} className="p-4">
               <Skeleton className="h-3 w-16" />
@@ -79,7 +79,7 @@ export default function DashboardPage() {
         </Card>
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3">
             <Stat label="To collect" value={formatINR(data.outstandingPaise)} />
             <Stat
               label="Overdue"

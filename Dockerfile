@@ -28,5 +28,5 @@ COPY --from=build /app /app
 RUN mkdir -p /app/storage && chown -R node:node /app/storage
 USER node
 EXPOSE 3000
-HEALTHCHECK --interval=15s --timeout=3s --start-period=40s CMD node -e "fetch('http://127.0.0.1:'+(process.env.APP_ROLE==='worker'?'0':process.env.API_PORT)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(process.env.APP_ROLE==='worker'?0:1))"
+HEALTHCHECK --interval=15s --timeout=3s --start-period=40s CMD node -e "const p=process.env.APP_ROLE==='worker'?(process.env.WORKER_METRICS_PORT||9464):process.env.API_PORT;fetch('http://127.0.0.1:'+p+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 CMD ["node", "scripts/start-all.mjs"]

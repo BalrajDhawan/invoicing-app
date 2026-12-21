@@ -1,5 +1,5 @@
 {
-  "runAt": "2026-12-21T04:17:49.347Z",
+  "runAt": "2026-12-21T04:24:43.401Z",
   "machine": {
     "cpus": 4,
     "cpuModel": "Intel(R) Xeon(R) Processor @ 2.10GHz",
@@ -28,39 +28,39 @@
   },
   "createIsolated": {
     "note": "Phase 0: 480 creates for one business, no webhooks, no readers (PDF worker running)",
-    "wallMs": 1607,
-    "throughputPerSec": 298.8,
+    "wallMs": 2405,
+    "throughputPerSec": 199.6,
     "latencyMs": {
       "n": 480,
-      "p50": 847.3,
-      "p95": 1470.1,
-      "p99": 1535.1,
-      "max": 1549.6
+      "p50": 1436.1,
+      "p95": 2298.1,
+      "p99": 2361.3,
+      "max": 2370.5
     }
   },
   "create": {
-    "burstWallMs": 4175,
-    "throughputPerSec": 119.7,
+    "burstWallMs": 5061,
+    "throughputPerSec": 98.8,
     "latencyMs": {
       "n": 500,
-      "p50": 3499.6,
-      "p95": 3993.8,
-      "p99": 4041.6,
-      "max": 4075.4
+      "p50": 4070.4,
+      "p95": 4890.1,
+      "p99": 4959.1,
+      "max": 4986.9
     },
     "bigTenantLatencyMs": {
       "n": 480,
-      "p50": 3525.3,
-      "p95": 3996.1,
-      "p99": 4044.2,
-      "max": 4075.4
+      "p50": 4092.1,
+      "p95": 4891.6,
+      "p99": 4962.1,
+      "max": 4986.9
     },
     "smallTenantsLatencyMs": {
       "n": 20,
-      "p50": 296.8,
-      "p95": 308.9,
-      "p99": 312.4,
-      "max": 312.4
+      "p50": 189.1,
+      "p95": 202.3,
+      "p99": 202.4,
+      "max": 202.4
     },
     "statusCounts": {
       "201": 500
@@ -69,17 +69,17 @@
   "reads": {
     "baselineMs": {
       "n": 60,
-      "p50": 2.8,
-      "p95": 6,
-      "p99": 18.3,
-      "max": 18.3
+      "p50": 3.8,
+      "p95": 5.6,
+      "p99": 9.7,
+      "max": 9.7
     },
     "duringBurstMs": {
-      "n": 1097,
-      "p50": 4.8,
-      "p95": 47.8,
-      "p99": 116,
-      "max": 270
+      "n": 991,
+      "p50": 6.3,
+      "p95": 48.5,
+      "p99": 74.4,
+      "max": 137
     },
     "errors": 0
   },
@@ -90,7 +90,7 @@
     "extraReplays": 1480,
     "droppedWebhookPayments": 20,
     "nonOkWebhookResponses": 0,
-    "paymentsPhaseMs": 4207,
+    "paymentsPhaseMs": 5088,
     "recorded": 220,
     "uniqueGatewayPayments": 220,
     "bySource": [
@@ -119,34 +119,34 @@
     ]
   },
   "pdf": {
-    "drainMsFromBurstStart": 16734,
+    "drainMsFromBurstStart": 15481,
     "latencyMs": {
       "n": 500,
-      "p50": 6295.6,
-      "p95": 11938.5,
-      "p99": 12487.8,
-      "max": 12624.8
+      "p50": 4873,
+      "p95": 9915.3,
+      "p99": 10357.5,
+      "max": 10481.7
     },
     "bigTenantLatencyMs": {
       "n": 480,
-      "p50": 6535.2,
-      "p95": 11977.2,
-      "p99": 12510.9,
-      "max": 12624.8
+      "p50": 5116.5,
+      "p95": 9946.7,
+      "p99": 10394.6,
+      "max": 10481.7
     },
     "smallTenantsLatencyMs": {
       "n": 20,
-      "p50": 887,
-      "p95": 1515.2,
-      "p99": 1524,
-      "max": 1524
+      "p50": 707.3,
+      "p95": 1175.8,
+      "p99": 1204.8,
+      "max": 1204.8
     },
     "renderMsPerPdf": {
       "n": 500,
-      "p50": 78,
-      "p95": 184,
-      "p99": 235,
-      "max": 287
+      "p50": 77,
+      "p95": 136,
+      "p99": 163,
+      "max": 220
     },
     "targetSeconds": 30
   },
@@ -179,16 +179,16 @@
           "seq": "1..5"
         },
         {
+          "n": 5,
+          "seq": "1..5"
+        },
+        {
+          "n": 5,
+          "seq": "1..5"
+        },
+        {
           "n": 480,
           "seq": "1..480"
-        },
-        {
-          "n": 5,
-          "seq": "1..5"
-        },
-        {
-          "n": 5,
-          "seq": "1..5"
         },
         {
           "n": 5,
@@ -231,16 +231,16 @@
     "reconciliationRecoveredDroppedWebhooks": {
       "dropped": 20,
       "firstRun": {
-        "checked": 663,
+        "checked": 883,
         "recorded": 20,
-        "duplicate": 643,
+        "duplicate": 863,
         "unknownOrder": 0,
         "notCaptured": 0
       },
       "secondRun": {
-        "checked": 663,
+        "checked": 883,
         "recorded": 0,
-        "duplicate": 663,
+        "duplicate": 883,
         "unknownOrder": 0,
         "notCaptured": 0
       },
@@ -252,7 +252,7 @@
       "ok": true
     },
     "maxPdfLatencyUnder30s": {
-      "maxSeconds": 12.62,
+      "maxSeconds": 10.48,
       "targetSeconds": 30,
       "ok": true
     },
