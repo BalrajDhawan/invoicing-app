@@ -9,7 +9,6 @@ import { useDebounced, useMe } from '@/lib/hooks';
 import type { Customer, Item } from '@/lib/types';
 import { Combobox } from '@/components/combobox';
 import { Button, Card, cn, Field, Icon, Input, Select, Skeleton } from '@/components/ui';
-import { useToast } from '@/components/toast';
 
 const RATE_OPTIONS = [0, 500, 1200, 1800, 2800, 4000, 300, 25];
 
@@ -86,7 +85,6 @@ const emptyLine = (rate: number): LineState => ({ key: uid(), itemId: null, desc
 export function CreateInvoiceForm() {
   const router = useRouter();
   const params = useSearchParams();
-  const toast = useToast();
   const { data: me } = useMe();
   const welcome = params.get('welcome') === '1';
 
@@ -96,6 +94,12 @@ export function CreateInvoiceForm() {
   const [draftId, setDraftId] = useState<string>(() => params.get('draft') ?? uid());
   const [resumable, setResumable] = useState<Array<{ id: string; data: DraftData; updatedAt: string | number }>>([]);
   const [focusErrors, setFocusErrors] = useState(0);
+  // Name typed into "+ Add new customer" while that inline form is open and not yet saved (null = closed).
+  const [newCustomerName, setNewCustomerName] = useState<string | null>(null);
+  // After the first blocked submit, errors are re-checked as the user edits, so fixed problems disappear.
+  const [attempted, setAttempted] = useState(false);
+  const errorSummaryRef = useRef<HTMLDivElement>(null);
+  const submitErrorRef = useRef<HTMLDivElement>(null);
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [lines, setLines] = useState<LineState[]>([]);
   const [notes, setNotes] = useState('');
@@ -179,10 +183,23 @@ export function CreateInvoiceForm() {
   }
 
   // Move focus to the first invalid field after React has rendered the error state.
+  // Runs after React has rendered the error state. Target, in document order: the first invalid field, or an
+  // element that asked for focus (e.g. "Save customer"); if neither exists, the error summary. Never a silent no-op.
   useEffect(() => {
     if (!focusErrors) return;
-    (document.querySelector('[aria-invalid="true"]') as HTMLElement | null)?.focus();
+    const target =
+      (document.querySelector('[aria-invalid="true"], [data-focus-on-error="true"]') as HTMLElement | null) ?? errorSummaryRef.current;
+    if (!target) return;
+    target.scrollIntoView({ block: 'center' });
+    target.focus({ preventScroll: true });
   }, [focusErrors]);
+
+  // A server-side refusal (plan limit, date rules...) is announced and focused too.
+  useEffect(() => {
+    if (!submitError) return;
+    submitErrorRef.current?.scrollIntoView({ block: 'center' });
+    submitErrorRef.current?.focus({ preventScroll: true });
+  }, [submitError]);
 
   // ---- derived: payload + live totals (same tax code as the server) ----
   const parsedLines = useMemo(
@@ -253,9 +270,11 @@ export function CreateInvoiceForm() {
 
   const updateLine = (key: string, patch: Partial<LineState>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
-  function validate() {
+  function computeErrors(): Record<string, string> {
     const e: Record<string, string> = {};
-    if (!customer) e.customer = 'Pick or add a customer';
+    if (!customer) {
+      e.customer = newCustomerName !== null ? 'Save this customer first to create the invoice' : 'Pick or add a customer';
+    }
     lines.forEach((l, i) => {
       if (!l.description.trim()) e[`line${i}.description`] = 'Item name is required';
       const q = Number(l.quantity);
@@ -263,15 +282,31 @@ export function CreateInvoiceForm() {
       if (rupeesToPaise(l.price) === null) e[`line${i}.price`] = 'Enter a price, e.g. 450 or 99.50';
     });
     if (dueDate && dueDate < issueDate) e.dueDate = 'Due date cannot be before the invoice date';
-    lines.forEach(() => {
-    });
+    return e;
+  }
+
+  function validate() {
+    const e = computeErrors();
     if (e.dueDate) setShowMore(true);
     setErrors(e);
     return Object.keys(e).length === 0;
   }
 
+  // After a blocked submit: drop errors the user has fixed (never add new ones until the next submit).
+  useEffect(() => {
+    if (!attempted) return;
+    const now = computeErrors();
+    setErrors((prev) => {
+      const next: Record<string, string> = {};
+      for (const k of Object.keys(prev)) if (prev[k] && now[k]) next[k] = now[k];
+      return JSON.stringify(next) === JSON.stringify(prev) ? prev : next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attempted, customer, lines, issueDate, dueDate, newCustomerName]);
+
   async function submit() {
     setSubmitError(null);
+    setAttempted(true);
     if (!validate()) {
       setFocusErrors((n) => n + 1);
       return;
@@ -362,6 +397,13 @@ export function CreateInvoiceForm() {
             customer={customer}
             onChange={(c) => {
               setCustomer(c);
+              setNewCustomerName(null);
+              setErrors((e) => ({ ...e, customer: '' }));
+            }}
+            creating={newCustomerName}
+            onCreatingChange={(name) => {
+              setNewCustomerName(name);
+              // Cancelling (or opening) the inline form clears its "save first" alert.
               setErrors((e) => ({ ...e, customer: '' }));
             }}
             businessState={me.business.stateCode}
@@ -426,8 +468,29 @@ export function CreateInvoiceForm() {
 
         {totals && <TotalsCard totals={totals} />}
 
+        {Object.values(errors).some(Boolean) && (
+          <div
+            ref={errorSummaryRef}
+            tabIndex={-1}
+            role="alert"
+            className="rounded-xl bg-red-50 p-4 text-sm text-red-800 ring-1 ring-red-200 focus:outline-2 focus:outline-red-400"
+          >
+            <p className="font-medium">The invoice isn&rsquo;t created yet. Fix this first:</p>
+            <ul className="mt-1 list-disc pl-5">
+              {[...new Set(Object.values(errors).filter(Boolean))].map((m) => (
+                <li key={m}>{m}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {submitError && (
-          <div role="alert" className="rounded-xl bg-red-50 p-4 text-sm text-red-800 ring-1 ring-red-200">
+          <div
+            ref={submitErrorRef}
+            tabIndex={-1}
+            role="alert"
+            className="rounded-xl bg-red-50 p-4 text-sm text-red-800 ring-1 ring-red-200 focus:outline-2 focus:outline-red-400"
+          >
             <p>{submitError.message}</p>
             {submitError.code === 'plan_limit_reached' && (
               <p className="mt-2">
@@ -508,12 +571,17 @@ function TotalsCard({ totals }: { totals: ReturnType<typeof computeInvoice> }) {
 function CustomerSection({
   customer,
   onChange,
+  creating,
+  onCreatingChange,
   businessState,
   error,
   autoFocus,
 }: {
   customer: Customer | null;
   onChange: (c: Customer | null) => void;
+  /** Name for the open "+ Add new customer" form; null when it is closed. Owned by the parent form for validation. */
+  creating: string | null;
+  onCreatingChange: (name: string | null) => void;
   businessState: string;
   error?: string;
   autoFocus?: boolean;
@@ -523,7 +591,6 @@ function CustomerSection({
   const { data, isLoading } = useSWR<{ items: Customer[] }>(customer ? null : `/customers?q=${encodeURIComponent(dq)}`, fetcher, {
     keepPreviousData: true,
   });
-  const [creating, setCreating] = useState<string | null>(null);
 
   if (customer) {
     return (
@@ -542,7 +609,15 @@ function CustomerSection({
     );
   }
   if (creating !== null) {
-    return <NewCustomerForm initialName={creating} businessState={businessState} onCancel={() => setCreating(null)} onCreated={(c) => onChange(c)} />;
+    return (
+      <NewCustomerForm
+        initialName={creating}
+        businessState={businessState}
+        blockedError={error || null}
+        onCancel={() => onCreatingChange(null)}
+        onCreated={(c) => onChange(c)}
+      />
+    );
   }
   return (
     <Field label="Bill to" htmlFor="customer" error={error}>
@@ -555,7 +630,7 @@ function CustomerSection({
         options={data?.items ?? []}
         loading={isLoading}
         onSelect={(c) => onChange(c)}
-        onCreate={(name) => setCreating(name)}
+        onCreate={(name) => onCreatingChange(name)}
         createLabel={(n) => `Add new customer “${n}”`}
         invalid={!!error}
         autoFocus={autoFocus}
@@ -573,11 +648,14 @@ function CustomerSection({
 function NewCustomerForm({
   initialName,
   businessState,
+  blockedError,
   onCancel,
   onCreated,
 }: {
   initialName: string;
   businessState: string;
+  /** Set when "Create invoice" was pressed while this form is still unsaved. */
+  blockedError: string | null;
   onCancel: () => void;
   onCreated: (c: Customer) => void;
 }) {
@@ -601,8 +679,14 @@ function NewCustomerForm({
     <div className="space-y-3">
       <div className="text-sm font-semibold">New customer</div>
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Name" htmlFor="nc-name">
-          <Input id="nc-name" value={f.name} autoFocus onChange={(e) => setF({ ...f, name: e.target.value })} />
+        <Field label="Name" htmlFor="nc-name" error={blockedError && !f.name.trim() ? "Enter the customer's name" : null}>
+          <Input
+            id="nc-name"
+            value={f.name}
+            autoFocus
+            invalid={!!blockedError && !f.name.trim()}
+            onChange={(e) => setF({ ...f, name: e.target.value })}
+          />
         </Field>
         <Field label="WhatsApp number" htmlFor="nc-phone" hint="To send the invoice on WhatsApp">
           <Input id="nc-phone" type="tel" inputMode="tel" autoComplete="tel" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} />
@@ -623,13 +707,24 @@ function NewCustomerForm({
           <Input id="nc-email" type="email" inputMode="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} />
         </Field>
       </div>
+      {blockedError && (
+        <p id="nc-blocked" role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 ring-1 ring-red-200">
+          {blockedError}
+        </p>
+      )}
       {err && (
         <p role="alert" className="text-sm text-red-600">
           {err}
         </p>
       )}
       <div className="flex gap-2">
-        <Button onClick={save} loading={saving} disabled={!f.name.trim()}>
+        <Button
+          onClick={save}
+          loading={saving}
+          disabled={!f.name.trim()}
+          aria-describedby={blockedError ? 'nc-blocked' : undefined}
+          data-focus-on-error={blockedError && f.name.trim() ? 'true' : undefined}
+        >
           Save customer
         </Button>
         <Button variant="ghost" onClick={onCancel}>

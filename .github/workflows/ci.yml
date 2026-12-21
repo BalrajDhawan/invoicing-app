@@ -33,6 +33,8 @@ jobs:
       - run: psql postgres://postgres:postgres@localhost:5432/postgres -c 'CREATE DATABASE invoicing_test'
       - name: Typecheck
         run: npm run typecheck
+      - name: Lint
+        run: npm run lint
       - name: Unit and integration tests (vitest, real Postgres)
         run: npm test
       - name: Build (server bundles + standalone Next.js)

@@ -18,7 +18,6 @@ import pg from 'pg';
 const API = process.env.API_URL ?? 'http://localhost:4000';
 const DB_URL = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/invoicing';
 const ADMIN = process.env.ADMIN_TOKEN ?? 'dev-admin-token';
-const MOCK_SECRET = process.env.MOCK_GATEWAY_WEBHOOK_SECRET ?? 'mock-webhook-secret';
 
 const N_BIG = 480; // big tenant
 const N_SMALL_TENANTS = 4;

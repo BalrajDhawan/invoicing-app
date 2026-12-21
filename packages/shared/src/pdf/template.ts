@@ -28,7 +28,8 @@ function fonts(): Record<string, Buffer> {
   return fontCache;
 }
 
-const DEVANAGARI = /[\u0900-\u097F\uA8E0-\uA8FF]/;
+// Script_Extensions also covers the danda (।, U+0964) and other marks shared with related scripts.
+const DEVANAGARI = /\p{Script_Extensions=Devanagari}/u;
 
 const LATIN_LETTER = /[A-Za-z\u00C0-\u024F\u20B9]/;
 

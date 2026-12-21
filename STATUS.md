@@ -8,10 +8,11 @@ _Last updated: 2026-12-21 (after the independent review). Branch: `claude/charmi
 |---|---|
 | `npm run typecheck` | passes |
 | `npm test` (vitest, real Postgres) | **62 / 62 pass** (was 44) |
-| `npm run test:e2e` (Playwright, mobile + desktop, incl. axe) | **7 / 7 pass** |
+| `npm run test:e2e` (Playwright, mobile + desktop, incl. axe) | **10 / 10 pass** |
+| `npm run lint` (ESLint, zero warnings allowed) | passes |
 | `npm run load:demo` on a fresh database | **17 / 17 checks pass** (was 14; read latency, small-tenant create latency and PDF fairness are now asserted) |
 | Render deploy (free tier) | live at https://parchi-6no0.onrender.com (deployed from `7b03c36`) |
-| GitHub Actions CI on the PR (typecheck, vitest, build, Playwright, Docker build) | **both jobs green** on the first push of these changes |
+| GitHub Actions CI on the PR (typecheck, lint, vitest, build, Playwright, Docker build) | **both jobs green** on the first push of these changes |
 | `docker compose up --build` from a clean volume | db, app, worker healthy; 600 seeded invoices; all 636 PDFs rendered by the worker; admin not reachable on the public port |
 | Production image under `docker run -m 512m` with the Render settings | peak **241 MiB** during seed + 300-invoice burst + ~600 PDFs; no OOM |
 
@@ -57,6 +58,18 @@ Run twice back to back, each on a freshly created database: 17/17 both times.
 A benchmark on this machine (`scripts/chrome-pdf-bench.ts`) shows a **warm** Chromium page renders this invoice in
 ~50 ms vs ~91 ms for pdfkit; the library's advantage is memory (Chromium tree ~600 MB PSS vs tens of MB per pdfkit
 thread) and operations, not speed. SCALING.md, TRADEOFFS.md and ADR 0003 now say so.
+
+## Fixes after deployment
+
+- **Silent "Create invoice" with an unsaved inline customer** (found on the live app): if "+ Add new customer" was
+  open but not saved, Create did nothing visible. Now an inline alert "Save this customer first to create the
+  invoice" appears in the new-customer form, focus moves to "Save customer" (or to Name if it is empty) and is
+  scrolled into view, and nothing typed is lost; the alert clears when the customer is saved or the form is cancelled.
+  Generic guarantee: any blocked submit shows an error summary near the button listing every problem, each field
+  shows its own message, focus goes to the first problem (or to the summary), and server refusals are focused too.
+  After a blocked submit, fixed problems disappear as the user edits. Covered by two new Playwright tests.
+- Lint added (`npm run lint`, ESLint flat config, run in CI); the 5 findings it raised were fixed (including the
+  Devanagari script regex, now `\p{Script_Extensions=Devanagari}`, PDF output checked unchanged).
 
 ## Deployment
 - **Deployed on Render free tier: https://parchi-6no0.onrender.com.** Deployed from commit `7b03c36` using the `render.yaml`

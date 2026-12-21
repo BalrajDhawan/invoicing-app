@@ -93,9 +93,11 @@ npm run build
 npm run test:e2e
 ```
 
-Covers create with validation errors and focus, share-marks-sent, public pay through the mock gateway, resuming a
-draft, the free-plan limit message, and cancel with a credit note. CI (`.github/workflows/ci.yml`) runs typecheck,
-vitest, the build, the Playwright suite and a Docker build on every pull request.
+Covers create with validation errors and focus, an unsaved inline customer blocking create with a message, share
+marks sent, public pay through the mock gateway, resuming a draft, the free-plan limit message, cancel with a credit
+note, and axe accessibility checks. Lint: `npm run lint` (ESLint + typescript-eslint + React hooks rules). CI
+(`.github/workflows/ci.yml`) runs typecheck, lint, vitest, the build, the Playwright suite and a Docker build on
+every pull request.
 
 ### Load demo
 
