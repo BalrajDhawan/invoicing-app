@@ -41,6 +41,10 @@ async function main() {
   await page.getByLabel('Password').pressSequentially('demo-password-1', { delay: 20 });
   await shot('01-signup');
   await page.getByRole('button', { name: 'Create account' }).click();
+  await page.waitForURL(/\/app\/invoices\/new/);
+  // Add a (fictitious) GSTIN so this walkthrough shows a Tax Invoice with IGST; without one the app issues a Bill of Supply.
+  await page.request.patch(`${WEB}/api/business`, { data: { gstin: '27ABCDE1234F1Z0' } });
+  await page.reload();
 
   // 2. Create (onboarding fills a sample item; the customer must be real, so it is added inline)
   await page.waitForURL(/\/app\/invoices\/new/);
@@ -62,7 +66,7 @@ async function main() {
   await page.getByLabel('Qty').first().fill('2');
   await page.getByRole('button', { name: 'Add item' }).click();
   await page.getByRole('combobox', { name: 'Item 2' }).pressSequentially('बासमती चावल 5kg', { delay: TYPE_DELAY });
-  await page.getByLabel('Price (₹, before tax)').nth(1).pressSequentially('649', { delay: TYPE_DELAY });
+  await page.getByLabel('Price ₹').nth(1).pressSequentially('649', { delay: TYPE_DELAY });
   await page.getByLabel('GST').nth(1).selectOption('500');
   await shot('03-new-invoice-filled');
   await page.getByRole('button', { name: 'Create invoice' }).last().click();

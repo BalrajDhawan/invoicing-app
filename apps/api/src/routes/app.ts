@@ -255,7 +255,7 @@ export async function appRoutes(app: FastifyInstance) {
     const a = auth(req);
     const q = z
       .object({
-        status: z.enum(['issued', 'sent', 'partially_paid', 'paid', 'void', 'overdue', 'unpaid']).optional(),
+        status: z.enum(['issued', 'sent', 'partially_paid', 'received', 'paid', 'void', 'overdue', 'unpaid']).optional(),
         q: z.string().max(100).optional(),
         before: z.string().max(100).optional(),
         limit: z.coerce.number().int().min(1).max(100).optional(),

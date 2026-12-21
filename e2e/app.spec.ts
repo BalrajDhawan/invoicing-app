@@ -15,7 +15,7 @@ test('signup → create (with validation) → share marks sent → customer pays
   await expect(page.getByRole('combobox', { name: 'Item 1' })).toHaveValue('Consulting (per hour)');
 
   // Validation: missing customer and a cleared price show text errors, and focus moves to the first invalid field.
-  await page.getByLabel('Price (₹, before tax)').first().fill('');
+  await page.getByLabel('Price ₹').first().fill('');
   await page.getByRole('button', { name: 'Create invoice' }).last().click();
   // Each problem is shown next to its field and listed in the error summary near the button.
   await expect(page.locator('p[role="alert"]', { hasText: 'Pick or add a customer' })).toBeVisible();
@@ -30,7 +30,7 @@ test('signup → create (with validation) → share marks sent → customer pays
   await page.getByRole('option', { name: /Add new customer/ }).click();
   await page.getByLabel('WhatsApp number').fill('9876543210');
   await page.getByRole('button', { name: 'Save customer' }).click();
-  await page.getByLabel('Price (₹, before tax)').first().fill('1500');
+  await page.getByLabel('Price ₹').first().fill('1500');
   await page.getByRole('button', { name: 'Create invoice' }).last().click();
 
   // Created, not yet sent
@@ -60,7 +60,7 @@ test('a draft can be resumed from the dashboard and from the new-invoice page', 
   await page.getByRole('combobox', { name: 'Customer' }).fill('Draft');
   await page.getByRole('option', { name: /Draft Customer/ }).click();
   await page.getByRole('combobox', { name: 'Item 1' }).fill('Hand-made soap');
-  await page.getByLabel('Price (₹, before tax)').first().fill('120');
+  await page.getByLabel('Price ₹').first().fill('120');
   await expect(page.getByText('Draft saved')).toBeVisible();
   await expect(page).toHaveURL(/draft=/); // refresh-safe
 
@@ -69,7 +69,7 @@ test('a draft can be resumed from the dashboard and from the new-invoice page', 
   await page.getByRole('link', { name: 'Resume' }).click();
   await expect(page.getByText('Draft Customer', { exact: true })).toBeVisible();
   await expect(page.getByRole('combobox', { name: 'Item 1' })).toHaveValue('Hand-made soap');
-  await expect(page.getByLabel('Price (₹, before tax)').first()).toHaveValue('120');
+  await expect(page.getByLabel('Price ₹').first()).toHaveValue('120');
 
   await page.goto('/app/invoices/new');
   await expect(page.getByRole('heading', { name: 'Unsent drafts' })).toBeVisible();
@@ -85,7 +85,7 @@ test('free plan: the 21st invoice shows the limit message, and existing invoices
   await page.getByRole('combobox', { name: 'Customer' }).fill('Limit');
   await page.getByRole('option', { name: /Limit Customer/ }).click();
   await page.getByRole('combobox', { name: 'Item 1' }).fill('Widget');
-  await page.getByLabel('Price (₹, before tax)').first().fill('100');
+  await page.getByLabel('Price ₹').first().fill('100');
   await page.getByRole('button', { name: 'Create invoice' }).last().click();
   await expect(page.getByText(/allows 20 new invoices a month/)).toBeVisible();
   await expect(page.getByRole('link', { name: 'Upgrade to Pro' })).toBeVisible();
@@ -115,7 +115,7 @@ test('an unsaved new customer blocks Create with a visible message and focus on 
   await page.getByRole('option', { name: /Add new customer/ }).click();
   await page.getByLabel('WhatsApp number').fill('9876543210');
   await page.getByRole('combobox', { name: 'Item 1' }).fill('Widget');
-  await page.getByLabel('Price (₹, before tax)').first().fill('100');
+  await page.getByLabel('Price ₹').first().fill('100');
 
   // Create without saving the customer: not a silent no-op.
   await page.getByRole('button', { name: 'Create invoice' }).last().click();
@@ -129,7 +129,7 @@ test('an unsaved new customer blocks Create with a visible message and focus on 
   // Nothing typed was lost.
   await expect(page.getByLabel('Name')).toHaveValue('Unsaved Traders');
   await expect(page.getByLabel('WhatsApp number')).toHaveValue('9876543210');
-  await expect(page.getByLabel('Price (₹, before tax)').first()).toHaveValue('100');
+  await expect(page.getByLabel('Price ₹').first()).toHaveValue('100');
 
   // If the customer's name is missing, focus goes to that field instead.
   await page.getByLabel('Name').fill('');

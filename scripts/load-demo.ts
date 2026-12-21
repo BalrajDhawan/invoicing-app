@@ -86,6 +86,9 @@ async function signup(name: string, state: string) {
   if (r.status !== 201) throw new Error(`signup failed ${r.status} ${JSON.stringify(r.body)}`);
   const cookie = (r.headers.get('set-cookie') ?? '').split(';')[0];
   await http('POST', `/admin/businesses/${r.body.businessId}/plan`, { body: { planCode: 'pro' }, headers: { 'x-admin-token': ADMIN } });
+  // GST-registered (fictitious GSTIN with a valid check digit), so these are tax invoices with CGST/SGST/IGST.
+  const gstin = { '27': '27ABCDE1234F1Z0', '29': '29ABCDE1234F1ZW' }[state];
+  if (gstin) await http('PATCH', '/business', { cookie, body: { gstin } });
   return { businessId: r.body.businessId as string, cookie };
 }
 
