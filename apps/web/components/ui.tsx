@@ -164,12 +164,14 @@ const statusStyle: Record<string, { label: string; cls: string }> = {
   sent: { label: 'Sent', cls: 'bg-sky-50 text-sky-700 ring-sky-200' },
   partially_paid: { label: 'Part paid', cls: 'bg-amber-50 text-amber-800 ring-amber-200' },
   paid: { label: 'Paid', cls: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
+  // Owner-recorded (cash/UPI/bank outside the gateway): deliberately not green and never "Paid".
+  received: { label: 'Received (recorded by owner)', cls: 'bg-violet-50 text-violet-800 ring-violet-200' },
   void: { label: 'Cancelled', cls: 'bg-zinc-100 text-zinc-500 ring-zinc-200' },
   overdue: { label: 'Overdue', cls: 'bg-red-50 text-red-700 ring-red-200' },
 };
 
 export function StatusBadge({ status, overdue }: { status: InvoiceStatus; overdue?: boolean }) {
-  const s = overdue && status !== 'paid' ? statusStyle.overdue : statusStyle[status];
+  const s = overdue && status !== 'paid' && status !== 'received' ? statusStyle.overdue : statusStyle[status];
   return (
     <span className={cn('inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset', s.cls)}>
       {s.label}

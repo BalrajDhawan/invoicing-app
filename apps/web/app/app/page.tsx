@@ -5,12 +5,18 @@ import { formatINR, type InvoiceDto } from '@inv/shared';
 import { fetcher } from '@/lib/api';
 import { ButtonLink, Card, EmptyState, ErrorState, Icon, Skeleton } from '@/components/ui';
 import { InvoiceRow } from '@/components/invoice-row';
+import { draftSummary, timeAgo } from '@/lib/drafts';
 
 interface Dashboard {
   invoicesThisMonth: number;
   billedThisMonthPaise: number;
   collectedThisMonthPaise: number;
   outstandingPaise: number;
+  toCollectPaise: number;
+  toCollectCount: number;
+  notSentPaise: number;
+  notSentCount: number;
+  recordedByOwnerThisMonthPaise: number;
   overdueCount: number;
   overdueAmountPaise: number;
   totalInvoices: number;
@@ -63,7 +69,7 @@ export default function DashboardPage() {
               {drafts.items.length} unsent draft{drafts.items.length === 1 ? '' : 's'}
             </div>
             <div className="truncate text-xs text-zinc-500">
-              Latest: {drafts.items[0].data?.customer?.name ?? 'no customer yet'}
+              Latest: {draftSummary(drafts.items[0].data).title} · {timeAgo(drafts.items[0].updatedAt)}
             </div>
           </div>
           <ButtonLink href={`/app/invoices/new?draft=${drafts.items[0].id}`} variant="secondary" size="sm">
@@ -97,14 +103,24 @@ export default function DashboardPage() {
       ) : (
         <>
           <div className="grid grid-cols-2 gap-3">
-            <Stat label="To collect" value={formatINR(data.outstandingPaise)} />
+            <Stat
+              label="To collect (sent, unpaid)"
+              value={formatINR(data.toCollectPaise)}
+              sub={`${data.toCollectCount} invoice${data.toCollectCount === 1 ? '' : 's'}`}
+            />
+            <Stat
+              label="Not sent yet"
+              value={formatINR(data.notSentPaise)}
+              sub={data.notSentCount ? `${data.notSentCount} created, not shared` : 'Nothing waiting'}
+            />
             <Stat
               label="Overdue"
               value={formatINR(data.overdueAmountPaise)}
               sub={`${data.overdueCount} invoice${data.overdueCount === 1 ? '' : 's'}`}
               tone={data.overdueCount ? 'red' : undefined}
             />
-            <Stat label="Collected this month" value={formatINR(data.collectedThisMonthPaise)} tone="green" />
+            <Stat label="Paid online this month" value={formatINR(data.collectedThisMonthPaise)} sub="Gateway-confirmed" tone="green" />
+            <Stat label="Recorded by you this month" value={formatINR(data.recordedByOwnerThisMonthPaise)} sub="Cash, UPI, bank" />
             <Stat label="Billed this month" value={formatINR(data.billedThisMonthPaise)} sub={`${data.invoicesThisMonth} invoice${data.invoicesThisMonth === 1 ? '' : 's'}`} />
           </div>
 

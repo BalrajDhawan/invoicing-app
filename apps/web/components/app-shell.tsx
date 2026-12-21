@@ -33,7 +33,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <Link href="/app" className="px-3 text-lg font-bold tracking-tight">
           Parchi<span className="text-brand-600">.</span>
         </Link>
-        <div className="mt-1 truncate px-3 text-xs text-zinc-500">{me?.business.name ?? <Skeleton className="h-3 w-24" />}</div>
+        <div className="mt-1 px-3 text-xs text-zinc-500">The Invoicing app</div>
         <Link
           href="/app/invoices/new"
           className="mt-6 inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-brand-600 text-sm font-medium text-white shadow-sm hover:bg-brand-700"
@@ -55,6 +55,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </Link>
           ))}
         </nav>
+        {/* Account: the business and login, kept low-key at the bottom of the sidebar. */}
+        <Link href="/app/settings" className="mt-auto rounded-lg px-3 py-2 text-xs text-zinc-500 hover:bg-zinc-100" aria-label="Account and business settings">
+          <div className="truncate font-medium text-zinc-700">{me?.business.name ?? <Skeleton className="h-3 w-24" />}</div>
+          <div className="truncate">{me?.user.email}</div>
+        </Link>
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -63,7 +68,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <Link href="/app" className="font-bold tracking-tight">
             Parchi<span className="text-brand-600">.</span>
           </Link>
-          <span className="max-w-[55%] truncate text-sm text-zinc-500">{me?.business.name}</span>
+          <span className="text-xs text-zinc-500">The Invoicing app</span>
         </header>
         <main id="main" className={cn('mx-auto w-full max-w-3xl flex-1 px-4 py-5 md:px-8 md:py-8', !creating && 'pb-28 md:pb-8')}>
           {children}

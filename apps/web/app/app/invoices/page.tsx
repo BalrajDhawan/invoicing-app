@@ -12,6 +12,7 @@ const filters = [
   { key: 'unpaid', label: 'Unpaid' },
   { key: 'overdue', label: 'Overdue' },
   { key: 'paid', label: 'Paid' },
+  { key: 'received', label: 'Received (by you)' },
 ];
 
 type Page = { items: InvoiceDto[]; nextCursor: string | null };

@@ -1,16 +1,20 @@
 'use client';
-import { use, useState } from 'react';
+import { use, useEffect, useState } from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
 import { useSearchParams } from 'next/navigation';
-import { formatINR, formatRate, stateName, type InvoiceDto } from '@inv/shared';
+import { formatINR, formatRate, rupeesToPaise, stateName, type InvoiceDto } from '@inv/shared';
 import { api, ApiError, fetcher } from '@/lib/api';
 import { useMe } from '@/lib/hooks';
-import { Button, ButtonLink, Card, ErrorState, Field, Icon, Input, Skeleton, Spinner, StatusBadge } from '@/components/ui';
+import { Button, ButtonLink, Card, ErrorState, Field, Icon, Input, StatusBadge } from '@/components/ui';
+import { PdfDownloadButton } from '@/components/pdf-download';
+import { PageSkeleton } from '@/components/skeletons';
 import { useToast } from '@/components/toast';
 
 type Detail = InvoiceDto & {
   creditNote: { number: string; reason: string; createdAt: string } | null;
+  customerContact: { email: string | null; phone: string | null };
+  ownerReceipts: Array<{ id: string; amountPaise: number; method: 'cash' | 'upi' | 'bank'; receivedOn: string; note: string | null; recordedAt: string }>;
   payments: Array<{
     id: string;
     amountPaise: number;
@@ -33,8 +37,11 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
   const toast = useToast();
   const { data: inv, error, mutate } = useSWR<Detail>(`/invoices/${id}`, fetcher, {
     // Poll quickly while the PDF is being prepared; slowly while money is still due; not at all once settled.
-    refreshInterval: (d) => (!d ? 0 : d.pdfStatus === 'pending' ? 1500 : d.status === 'paid' || d.status === 'void' ? 0 : 10000),
+    refreshInterval: (d) => (!d ? 0 : d.pdfStatus === 'pending' ? 1500 : ['paid', 'received', 'void'].includes(d.status) ? 0 : 10000),
   });
+  useEffect(() => {
+    if (inv) document.title = `${inv.number} · Parchi`;
+  }, [inv]);
   const [sent, setSent] = useState<{ createToSendMs: number | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -43,16 +50,10 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
     const missing = error instanceof ApiError && error.status === 404;
     return <ErrorState message={missing ? 'Invoice not found.' : error.message} onRetry={missing ? undefined : () => mutate()} />;
   }
-  if (!inv)
-    return (
-      <div className="space-y-4" aria-busy="true">
-        <Skeleton className="h-8 w-48" />
-        <Skeleton className="h-40 w-full rounded-xl" />
-        <Skeleton className="h-64 w-full rounded-xl" />
-      </div>
-    );
+  if (!inv) return <PageSkeleton label="Loading invoice" kind="invoice" />;
 
   const cancelled = inv.status === 'void';
+  const email = inv.customerContact?.email ?? inv.customer.email;
   /** "Sent" is recorded when the owner actually shares: tapping WhatsApp, copying the link or emailing. */
   const markSent = async (channels: string[]) => {
     try {
@@ -74,7 +75,7 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
     setBusy(true);
     const r = await markSent(['email']);
     setBusy(false);
-    if (r) toast(`Email queued to ${inv.customer.email}`, 'success');
+    if (r) toast(`Email queued to ${email}`, 'success');
   };
   const waText = `Hi ${inv.customer.name}, here is invoice ${inv.number} from ${me?.business.name ?? ''} for ${formatINR(inv.totalPaise)}. View and pay: ${inv.publicUrl}`;
   const digits = (inv.customer.phone ?? '').replace(/\D/g, '');
@@ -124,12 +125,16 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
 
       <Card className="p-4">
         <div className="flex items-baseline justify-between">
-          <span className="text-sm text-zinc-500">{inv.status === 'paid' ? 'Paid' : cancelled ? 'Total (cancelled)' : 'Amount due'}</span>
-          <span className="tabular text-2xl font-semibold">{formatINR(inv.status === 'paid' || cancelled ? inv.totalPaise : inv.amountDuePaise)}</span>
+          <span className="text-sm text-zinc-500">
+            {inv.status === 'paid' ? 'Paid (gateway-confirmed)' : inv.status === 'received' ? 'Received (recorded by you)' : cancelled ? 'Total (cancelled)' : 'Amount due'}
+          </span>
+          <span className="tabular text-2xl font-semibold">
+            {formatINR(inv.status === 'paid' || inv.status === 'received' || cancelled ? inv.totalPaise : inv.amountDuePaise)}
+          </span>
         </div>
-        {inv.amountPaidPaise > 0 && inv.status !== 'paid' && (
+        {(inv.amountPaidPaise > 0 || inv.amountReceivedByOwnerPaise > 0) && inv.status !== 'paid' && inv.status !== 'received' && (
           <p className="mt-1 text-right text-sm text-zinc-500">
-            {formatINR(inv.amountPaidPaise)} of {formatINR(inv.totalPaise)} received
+            {formatINR(inv.amountPaidPaise + inv.amountReceivedByOwnerPaise)} of {formatINR(inv.totalPaise)} received
           </p>
         )}
         {!cancelled && (
@@ -140,13 +145,25 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
             <Button variant="secondary" size="lg" onClick={copyLink}>
               <Icon.link /> Copy link
             </Button>
-            <Button variant="secondary" size="lg" onClick={sendEmail} loading={busy} disabled={!inv.customer.email} title={inv.customer.email ? undefined : 'Customer has no email'}>
+            <Button
+              variant="secondary"
+              size="lg"
+              onClick={sendEmail}
+              loading={busy}
+              disabled={!email}
+              aria-describedby={email ? undefined : 'email-hint'}
+            >
               <Icon.mail /> Email
             </Button>
           </div>
         )}
+        {!cancelled && !email && <AddEmailHint customerId={inv.customer.id} onSaved={() => mutate()} />}
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 pt-3 text-sm">
-          <PdfButton inv={inv} onRetry={async () => { await api(`/invoices/${id}/pdf/retry`, { body: {} }); mutate(); }} />
+          <PdfDownloadButton
+            url={`/api/invoices/${inv.id}/pdf`}
+            filename={`${inv.number.replace(/\//g, '-')}.pdf`}
+            retryUrl={`/api/invoices/${inv.id}/pdf/retry`}
+          />
           <a href={inv.publicUrl} target="_blank" rel="noopener noreferrer" className="font-medium text-brand-600 hover:underline">
             Customer view ↗
           </a>
@@ -161,6 +178,12 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
             <div className="text-zinc-500">{[inv.customer.phone, stateName(inv.customer.stateCode), inv.customer.gstin].filter(Boolean).join(' · ')}</div>
           </div>
           <div className="sm:text-right">
+            <div className="text-xs font-medium uppercase tracking-wide text-zinc-500">
+              {inv.documentType === 'bill_of_supply' ? 'Bill of supply' : 'Tax invoice'}
+            </div>
+            <div className="text-zinc-500">
+              Place of supply: {stateName(inv.customer.stateCode ?? me?.business.stateCode)} ({inv.customer.stateCode ?? me?.business.stateCode})
+            </div>
             <div className="text-zinc-500">Issued {new Date(inv.issueDate + 'T00:00:00').toLocaleDateString('en-IN', { dateStyle: 'medium' })}</div>
             {inv.dueDate && <div className={inv.overdue ? 'font-medium text-red-600' : 'text-zinc-500'}>Due {new Date(inv.dueDate + 'T00:00:00').toLocaleDateString('en-IN', { dateStyle: 'medium' })}</div>}
           </div>
@@ -180,7 +203,9 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
               <tr key={l.position}>
                 <td className="px-4 py-2">
                   <div>{l.description}</div>
-                  <div className="text-xs text-zinc-500">GST {formatRate(l.gstRateBp)}{l.hsn ? ` · HSN ${l.hsn}` : ''}</div>
+                  <div className="text-xs text-zinc-500">
+                    {[inv.documentType === 'tax_invoice' ? `GST ${formatRate(l.gstRateBp)}` : null, l.hsn ? `HSN ${l.hsn}` : null].filter(Boolean).join(' · ')}
+                  </div>
                 </td>
                 <td className="tabular px-2 py-2 text-right">{l.quantity}</td>
                 <td className="tabular hidden px-2 py-2 text-right sm:table-cell">{formatINR(l.unitPricePaise)}</td>
@@ -190,14 +215,20 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
           </tbody>
         </table>
         <dl className="space-y-1 border-t border-zinc-200 p-4 text-sm">
-          <Row label="Taxable value" value={inv.subtotalPaise} />
-          {inv.supplyType === 'intra' ? (
+          {inv.documentType === 'tax_invoice' ? (
             <>
-              <Row label="CGST" value={inv.cgstPaise} />
-              <Row label="SGST" value={inv.sgstPaise} />
+              <Row label="Taxable value" value={inv.subtotalPaise} />
+              {inv.supplyType === 'intra' ? (
+                <>
+                  <Row label="CGST" value={inv.cgstPaise} />
+                  <Row label="SGST" value={inv.sgstPaise} />
+                </>
+              ) : (
+                <Row label="IGST" value={inv.igstPaise} />
+              )}
             </>
           ) : (
-            <Row label="IGST" value={inv.igstPaise} />
+            <div className="text-zinc-600">Bill of Supply: no GST charged.</div>
           )}
           <div className="flex justify-between pt-1 text-base font-semibold">
             <dt>Total</dt>
@@ -207,10 +238,10 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
       </Card>
 
       <Card className="p-4">
-        <h2 className="text-sm font-semibold">Payments</h2>
+        <h2 className="text-sm font-semibold">Paid online (gateway-confirmed)</h2>
         {inv.payments.length === 0 ? (
           <p className="mt-2 text-sm text-zinc-500">
-            No payments yet. The invoice shows &ldquo;Paid&rdquo; only after the payment gateway confirms the payment.
+            No online payments yet. The invoice shows &ldquo;Paid&rdquo; only after the payment gateway confirms the payment.
           </p>
         ) : (
           <ul className="mt-2 divide-y divide-zinc-100 text-sm">
@@ -237,7 +268,30 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
         )}
       </Card>
 
-      {!cancelled && inv.amountPaidPaise === 0 && (
+      <Card className="p-4">
+        <h2 className="text-sm font-semibold">Received outside the gateway (recorded by you)</h2>
+        {inv.ownerReceipts.length > 0 ? (
+          <ul className="mt-2 divide-y divide-zinc-100 text-sm">
+            {inv.ownerReceipts.map((r) => (
+              <li key={r.id} className="flex items-center justify-between gap-3 py-2">
+                <div>
+                  <div className="tabular font-medium">{formatINR(r.amountPaise)}</div>
+                  <div className="text-xs text-zinc-500">
+                    {METHOD_LABEL[r.method]} · received {new Date(r.receivedOn + 'T00:00:00').toLocaleDateString('en-IN', { dateStyle: 'medium' })}
+                    {r.note ? ` · ${r.note}` : ''}
+                  </div>
+                </div>
+                <span className="rounded-full bg-violet-50 px-2 py-0.5 text-xs font-medium text-violet-800 ring-1 ring-violet-200">Recorded by you</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-2 text-sm text-zinc-500">Got cash, a UPI transfer to your own account, or a bank transfer? Record it here.</p>
+        )}
+        {!cancelled && inv.amountDuePaise > 0 && <OwnerReceiptForm invoiceId={id} duePaise={inv.amountDuePaise} onSaved={() => mutate()} />}
+      </Card>
+
+      {!cancelled && inv.amountPaidPaise === 0 && inv.amountReceivedByOwnerPaise === 0 && (
         <Card className="p-4">
           {!cancelOpen ? (
             <div className="flex items-center justify-between gap-3 text-sm">
@@ -310,27 +364,129 @@ function Row({ label, value }: { label: string; value: number }) {
   );
 }
 
-function PdfButton({ inv, onRetry }: { inv: InvoiceDto; onRetry: () => void }) {
-  if (inv.pdfStatus === 'ready') {
+const METHOD_LABEL = { cash: 'Cash', upi: 'UPI (to your account)', bank: 'Bank transfer' } as const;
+
+/** Record money received outside the gateway. Shown as "Received (recorded by owner)", never as "Paid". */
+function OwnerReceiptForm({ invoiceId, duePaise, onSaved }: { invoiceId: string; duePaise: number; onSaved: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [amount, setAmount] = useState((duePaise / 100).toFixed(2));
+  const [method, setMethod] = useState<'cash' | 'upi' | 'bank'>('cash');
+  const [date, setDate] = useState(new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10));
+  const [note, setNote] = useState('');
+  const [err, setErr] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const toast = useToast();
+  if (!open) {
     return (
-      <a href={`/api/invoices/${inv.id}/pdf`} target="_blank" rel="noopener" className="inline-flex items-center gap-1.5 font-medium text-zinc-700 hover:text-zinc-900">
-        <Icon.download className="size-4" /> Download PDF
-      </a>
+      <Button variant="secondary" size="sm" className="mt-3" onClick={() => setOpen(true)}>
+        Record a cash / UPI / bank payment
+      </Button>
     );
   }
-  if (inv.pdfStatus === 'failed') {
-    return (
-      <span className="inline-flex items-center gap-2 text-red-700">
-        PDF failed.{' '}
-        <button className="font-medium underline" onClick={onRetry}>
-          Retry
-        </button>
-      </span>
-    );
-  }
+  const amountPaise = rupeesToPaise(amount);
   return (
-    <span className="inline-flex items-center gap-2 text-zinc-500" aria-live="polite">
-      <Spinner className="size-4" /> Preparing PDF… (sharing works already)
-    </span>
+    <form
+      className="mt-3 space-y-3 rounded-lg bg-zinc-50 p-3 ring-1 ring-zinc-200"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (amountPaise === null || amountPaise <= 0) return setErr('Enter the amount you received, e.g. 450 or 99.50');
+        if (amountPaise > duePaise) return setErr(`That is more than the ${formatINR(duePaise)} still due.`);
+        setSaving(true);
+        setErr(null);
+        try {
+          await api(`/invoices/${invoiceId}/receipts`, { body: { amountPaise, method, receivedOn: date, note: note.trim() || null } });
+          toast('Recorded. It shows as "Received (recorded by you)", separate from online payments.', 'success');
+          setOpen(false);
+          onSaved();
+        } catch (x) {
+          setErr(x instanceof Error ? x.message : 'Could not save');
+        } finally {
+          setSaving(false);
+        }
+      }}
+    >
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="Amount received ₹" htmlFor="rc-amount">
+          <Input id="rc-amount" inputMode="decimal" value={amount} invalid={!!err} onChange={(e) => setAmount(e.target.value)} />
+        </Field>
+        <fieldset>
+          <legend className="mb-1 block text-sm font-medium text-zinc-700">How</legend>
+          <div className="flex flex-wrap gap-3 pt-2 text-sm">
+            {(['cash', 'upi', 'bank'] as const).map((m) => (
+              <label key={m} className="flex items-center gap-1.5">
+                <input type="radio" name="rc-method" checked={method === m} onChange={() => setMethod(m)} /> {m === 'upi' ? 'UPI' : m === 'bank' ? 'Bank' : 'Cash'}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <Field label="Date received" htmlFor="rc-date">
+          <Input id="rc-date" type="date" value={date} max={new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)} onChange={(e) => setDate(e.target.value)} />
+        </Field>
+      </div>
+      <Field label="Note (optional)" htmlFor="rc-note">
+        <Input id="rc-note" value={note} maxLength={300} placeholder="e.g. Paid at the counter" onChange={(e) => setNote(e.target.value)} />
+      </Field>
+      {err && (
+        <p role="alert" className="text-sm text-red-600">
+          {err}
+        </p>
+      )}
+      <p className="text-xs text-zinc-500">
+        This is recorded by you, not confirmed by a payment gateway. The invoice will show &ldquo;Received (recorded by you)&rdquo;, never &ldquo;Paid&rdquo;.
+      </p>
+      <div className="flex gap-2">
+        <Button type="submit" loading={saving}>
+          Save
+        </Button>
+        <Button type="button" variant="ghost" onClick={() => setOpen(false)}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/** The Email button is disabled without an address; say why and let the owner add one right here. */
+function AddEmailHint({ customerId, onSaved }: { customerId: string; onSaved: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState('');
+  const [err, setErr] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  return (
+    <div id="email-hint" className="mt-2 text-sm text-zinc-600">
+      {!open ? (
+        <p>
+          Add the customer&rsquo;s email to send by email.{' '}
+          <button type="button" className="font-medium text-brand-700 underline" onClick={() => setOpen(true)}>
+            Add email
+          </button>
+        </p>
+      ) : (
+        <form
+          className="flex flex-wrap items-end gap-2"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setSaving(true);
+            setErr(null);
+            try {
+              await api(`/customers/${customerId}`, { method: 'PATCH', body: { email: value } });
+              setOpen(false);
+              onSaved();
+            } catch (x) {
+              setErr(x instanceof Error ? x.message : 'Could not save');
+            } finally {
+              setSaving(false);
+            }
+          }}
+        >
+          <Field label="Customer email" htmlFor="cust-email" error={err} className="min-w-56 flex-1">
+            <Input id="cust-email" type="email" inputMode="email" autoFocus value={value} invalid={!!err} onChange={(e) => setValue(e.target.value)} />
+          </Field>
+          <Button type="submit" loading={saving} disabled={!value.trim()}>
+            Save email
+          </Button>
+        </form>
+      )}
+    </div>
   );
 }
