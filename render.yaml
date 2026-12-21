@@ -44,6 +44,13 @@ services:
         generateValue: true
       - key: MOCK_GATEWAY_WEBHOOK_SECRET
         generateValue: true
+      - key: MOCK_GATEWAY_KEY_SECRET
+        generateValue: true
+      # Memory budget for the 512 MB free instance (measured with docker run -m 512m, see docs/INFRA.md).
+      - key: API_HEAP_MB
+        value: '160'
+      - key: WEB_HEAP_MB
+        value: '112'
       - key: PAYMENT_GATEWAY
         value: mock
       - key: SEED_ON_START

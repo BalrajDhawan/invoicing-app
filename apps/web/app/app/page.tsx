@@ -33,6 +33,7 @@ function Stat({ label, value, sub, tone }: { label: string; value: string; sub?:
 export default function DashboardPage() {
   const { data, error, isLoading, mutate } = useSWR<Dashboard>('/dashboard', fetcher, { refreshInterval: 15000 });
   const { data: plan } = useSWR<any>('/plan', fetcher);
+  const { data: drafts } = useSWR<{ items: Array<{ id: string; data: any; updatedAt: string }> }>('/drafts', fetcher);
 
   if (error) return <ErrorState message={error.message} onRetry={() => mutate()} />;
 
@@ -53,6 +54,22 @@ export default function DashboardPage() {
           {plan.upcomingChanges[0].plan_code} plan will be {formatINR(plan.upcomingChanges[0].price_paise)}/month with{' '}
           {plan.upcomingChanges[0].monthly_invoice_limit ?? 'unlimited'} invoices/month. Nothing changes before that date.
         </div>
+      )}
+
+      {drafts && drafts.items.length > 0 && (
+        <Card className="flex items-center justify-between gap-3 p-4">
+          <div className="min-w-0 text-sm">
+            <div className="font-medium">
+              {drafts.items.length} unsent draft{drafts.items.length === 1 ? '' : 's'}
+            </div>
+            <div className="truncate text-xs text-zinc-500">
+              Latest: {drafts.items[0].data?.customer?.name ?? 'no customer yet'}
+            </div>
+          </div>
+          <ButtonLink href={`/app/invoices/new?draft=${drafts.items[0].id}`} variant="secondary" size="sm">
+            Resume
+          </ButtonLink>
+        </Card>
       )}
 
       {isLoading || !data ? (
@@ -99,7 +116,7 @@ export default function DashboardPage() {
                   {data.plan.usedThisMonth} of {data.plan.monthlyInvoiceLimit} invoices this month
                 </span>
               </div>
-              <div className="mt-2 h-2 overflow-hidden rounded-full bg-zinc-100" role="progressbar" aria-valuemin={0} aria-valuemax={data.plan.monthlyInvoiceLimit} aria-valuenow={data.plan.usedThisMonth}>
+              <div className="mt-2 h-2 overflow-hidden rounded-full bg-zinc-100" role="progressbar" aria-label="Free invoices used this month" aria-valuemin={0} aria-valuemax={data.plan.monthlyInvoiceLimit} aria-valuenow={data.plan.usedThisMonth}>
                 <div
                   className={`h-full rounded-full ${data.plan.usedThisMonth >= data.plan.monthlyInvoiceLimit ? 'bg-red-500' : 'bg-brand-600'}`}
                   style={{ width: `${Math.min(100, (data.plan.usedThisMonth / data.plan.monthlyInvoiceLimit) * 100)}%` }}

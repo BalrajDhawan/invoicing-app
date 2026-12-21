@@ -4,30 +4,45 @@ import Link from 'next/link';
 import useSWR from 'swr';
 import { useSearchParams } from 'next/navigation';
 import { formatINR, formatRate, stateName, type InvoiceDto } from '@inv/shared';
-import { api, fetcher } from '@/lib/api';
+import { api, ApiError, fetcher } from '@/lib/api';
 import { useMe } from '@/lib/hooks';
-import { Button, ButtonLink, Card, ErrorState, Icon, Skeleton, Spinner, StatusBadge } from '@/components/ui';
+import { Button, ButtonLink, Card, ErrorState, Field, Icon, Input, Skeleton, Spinner, StatusBadge } from '@/components/ui';
 import { useToast } from '@/components/toast';
 
 type Detail = InvoiceDto & {
-  payments: Array<{ id: string; amountPaise: number; method: string | null; source: string; capturedAt: string; gatewayPaymentId: string; overpaid: boolean }>;
+  creditNote: { number: string; reason: string; createdAt: string } | null;
+  payments: Array<{
+    id: string;
+    amountPaise: number;
+    method: string | null;
+    source: string;
+    capturedAt: string;
+    gatewayPaymentId: string;
+    overpaid: boolean;
+    status: 'captured' | 'mismatch';
+    mismatchReason: string | null;
+    refundedPaise: number;
+  }>;
 };
 
 export default function InvoiceDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const search = useSearchParams();
-  const justSent = search.get('sent') === '1';
-  const seconds = search.get('t');
+  const justCreated = search.get('created') === '1';
   const { data: me } = useMe();
   const toast = useToast();
   const { data: inv, error, mutate } = useSWR<Detail>(`/invoices/${id}`, fetcher, {
-    // Poll quickly while the PDF is being prepared, slowly otherwise (to pick up payments).
-    refreshInterval: (d) => (d?.pdfStatus === 'pending' ? 1500 : 10000),
+    // Poll quickly while the PDF is being prepared; slowly while money is still due; not at all once settled.
+    refreshInterval: (d) => (!d ? 0 : d.pdfStatus === 'pending' ? 1500 : d.status === 'paid' || d.status === 'void' ? 0 : 10000),
   });
-  const [sending, setSending] = useState(false);
-  const [share, setShare] = useState<{ whatsappUrl: string; publicUrl: string; shareText: string } | null>(null);
+  const [sent, setSent] = useState<{ createToSendMs: number | null } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [cancelOpen, setCancelOpen] = useState(false);
 
-  if (error) return <ErrorState message={error.status === 404 ? 'Invoice not found.' : error.message} onRetry={() => mutate()} />;
+  if (error) {
+    const missing = error instanceof ApiError && error.status === 404;
+    return <ErrorState message={missing ? 'Invoice not found.' : error.message} onRetry={missing ? undefined : () => mutate()} />;
+  }
   if (!inv)
     return (
       <div className="space-y-4" aria-busy="true">
@@ -37,36 +52,34 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
       </div>
     );
 
-  const getShare = async () => {
-    if (share) return share;
-    setSending(true);
+  const cancelled = inv.status === 'void';
+  /** "Sent" is recorded when the owner actually shares: tapping WhatsApp, copying the link or emailing. */
+  const markSent = async (channels: string[]) => {
     try {
-      const r = await api<{ whatsappUrl: string; publicUrl: string; shareText: string }>(`/invoices/${id}/send`, { body: { channels: ['link', 'whatsapp'] } });
-      setShare(r);
+      const r = await api<{ createToSendMs: number | null; firstSend: boolean }>(`/invoices/${id}/send`, { body: { channels } });
+      if (r.firstSend) setSent({ createToSendMs: r.createToSendMs });
       mutate();
       return r;
-    } finally {
-      setSending(false);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not record the send', 'error');
+      return null;
     }
   };
   const copyLink = async () => {
-    const s = await getShare();
-    await navigator.clipboard?.writeText(s.publicUrl).catch(() => {});
+    await navigator.clipboard?.writeText(inv.publicUrl).catch(() => {});
     toast('Link copied', 'success');
+    await markSent(['link']);
   };
   const sendEmail = async () => {
-    setSending(true);
-    try {
-      await api(`/invoices/${id}/send`, { body: { channels: ['email'] } });
-      toast(inv.customer.email ? `Email queued to ${inv.customer.email}` : 'Customer has no email address', inv.customer.email ? 'success' : 'error');
-      mutate();
-    } finally {
-      setSending(false);
-    }
+    setBusy(true);
+    const r = await markSent(['email']);
+    setBusy(false);
+    if (r) toast(`Email queued to ${inv.customer.email}`, 'success');
   };
   const waText = `Hi ${inv.customer.name}, here is invoice ${inv.number} from ${me?.business.name ?? ''} for ${formatINR(inv.totalPaise)}. View and pay: ${inv.publicUrl}`;
   const digits = (inv.customer.phone ?? '').replace(/\D/g, '');
-  const waUrl = share?.whatsappUrl ?? `https://wa.me/${digits.length === 10 ? '91' + digits : digits}?text=${encodeURIComponent(waText)}`;
+  const waUrl = `https://wa.me/${digits.length === 10 ? '91' + digits : digits}?text=${encodeURIComponent(waText)}`;
+  const sentSecs = sent?.createToSendMs != null ? Math.round(sent.createToSendMs / 1000) : null;
 
   return (
     <div className="space-y-4">
@@ -81,37 +94,57 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
         <StatusBadge status={inv.status} overdue={inv.overdue} />
       </div>
 
-      {justSent && (
+      {cancelled ? (
+        <div className="rounded-xl bg-zinc-100 p-4 text-sm text-zinc-800 ring-1 ring-zinc-200" role="status">
+          <b>Cancelled</b>
+          {inv.creditNote && (
+            <>
+              {' '}
+              with credit note <span className="tabular font-medium">{inv.creditNote.number}</span> ({inv.creditNote.reason}).
+            </>
+          )}{' '}
+          The invoice stays in your records and its number is not reused.
+        </div>
+      ) : sent ? (
         <div className="rounded-xl bg-emerald-50 p-4 ring-1 ring-emerald-200" role="status">
           <div className="flex items-center gap-2 font-medium text-emerald-900">
             <Icon.check className="size-5 text-emerald-600" />
-            Invoice ready to share{seconds ? ` · created and sent in ${seconds}s` : ''}
+            Sent{sentSecs !== null ? ` · ${sentSecs}s from opening the form` : ''}
           </div>
-          <p className="mt-1 text-sm text-emerald-800">Send it on WhatsApp. Your customer can view it and pay from the link.</p>
         </div>
-      )}
+      ) : justCreated && inv.status === 'issued' ? (
+        <div className="rounded-xl bg-brand-50 p-4 ring-1 ring-brand-100" role="status">
+          <div className="flex items-center gap-2 font-medium text-brand-900">
+            <Icon.check className="size-5 text-brand-600" />
+            Invoice {inv.number} created. Now send it.
+          </div>
+          <p className="mt-1 text-sm text-brand-800">Tap WhatsApp to send it to {inv.customer.name}. They can view it and pay from the link.</p>
+        </div>
+      ) : null}
 
       <Card className="p-4">
         <div className="flex items-baseline justify-between">
-          <span className="text-sm text-zinc-500">{inv.status === 'paid' ? 'Paid' : 'Amount due'}</span>
-          <span className="tabular text-2xl font-semibold">{formatINR(inv.status === 'paid' ? inv.totalPaise : inv.amountDuePaise)}</span>
+          <span className="text-sm text-zinc-500">{inv.status === 'paid' ? 'Paid' : cancelled ? 'Total (cancelled)' : 'Amount due'}</span>
+          <span className="tabular text-2xl font-semibold">{formatINR(inv.status === 'paid' || cancelled ? inv.totalPaise : inv.amountDuePaise)}</span>
         </div>
         {inv.amountPaidPaise > 0 && inv.status !== 'paid' && (
           <p className="mt-1 text-right text-sm text-zinc-500">
             {formatINR(inv.amountPaidPaise)} of {formatINR(inv.totalPaise)} received
           </p>
         )}
-        <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
-          <ButtonLink href={waUrl} variant="whatsapp" size="lg" onClick={() => void getShare()}>
-            <Icon.whatsapp /> WhatsApp
-          </ButtonLink>
-          <Button variant="secondary" size="lg" onClick={copyLink} loading={sending && !share}>
-            <Icon.link /> Copy link
-          </Button>
-          <Button variant="secondary" size="lg" onClick={sendEmail} disabled={!inv.customer.email} title={inv.customer.email ? undefined : 'Customer has no email'}>
-            <Icon.mail /> Email
-          </Button>
-        </div>
+        {!cancelled && (
+          <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <ButtonLink href={waUrl} variant="whatsapp" size="lg" onClick={() => void markSent(['whatsapp'])}>
+              <Icon.whatsapp /> WhatsApp
+            </ButtonLink>
+            <Button variant="secondary" size="lg" onClick={copyLink}>
+              <Icon.link /> Copy link
+            </Button>
+            <Button variant="secondary" size="lg" onClick={sendEmail} loading={busy} disabled={!inv.customer.email} title={inv.customer.email ? undefined : 'Customer has no email'}>
+              <Icon.mail /> Email
+            </Button>
+          </div>
+        )}
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 pt-3 text-sm">
           <PdfButton inv={inv} onRetry={async () => { await api(`/invoices/${id}/pdf/retry`, { body: {} }); mutate(); }} />
           <a href={inv.publicUrl} target="_blank" rel="noopener noreferrer" className="font-medium text-brand-600 hover:underline">
@@ -182,21 +215,89 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
         ) : (
           <ul className="mt-2 divide-y divide-zinc-100 text-sm">
             {inv.payments.map((p) => (
-              <li key={p.id} className="flex items-center justify-between py-2">
+              <li key={p.id} className="flex items-center justify-between gap-3 py-2">
                 <div>
                   <div className="tabular font-medium">{formatINR(p.amountPaise)}</div>
                   <div className="text-xs text-zinc-500">
                     {new Date(p.capturedAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })} · {p.method ?? 'online'} · confirmed via{' '}
                     {p.source === 'webhook' ? 'gateway webhook' : 'reconciliation'}
+                    {p.refundedPaise > 0 && ` · ${formatINR(p.refundedPaise)} refunded`}
                   </div>
                 </div>
-                {p.overpaid && <span className="text-xs font-medium text-amber-700">Overpaid</span>}
+                {p.status === 'mismatch' ? (
+                  <span className="text-xs font-medium text-red-700" title={p.mismatchReason ?? undefined}>
+                    Not applied: {p.mismatchReason}
+                  </span>
+                ) : p.overpaid ? (
+                  <span className="text-xs font-medium text-amber-700">Overpaid</span>
+                ) : null}
               </li>
             ))}
           </ul>
         )}
       </Card>
+
+      {!cancelled && inv.amountPaidPaise === 0 && (
+        <Card className="p-4">
+          {!cancelOpen ? (
+            <div className="flex items-center justify-between gap-3 text-sm">
+              <span className="text-zinc-600">Made a mistake? Invoices can&rsquo;t be edited or deleted once issued.</span>
+              <Button variant="ghost" size="sm" className="text-red-700" onClick={() => setCancelOpen(true)}>
+                Cancel invoice
+              </Button>
+            </div>
+          ) : (
+            <CancelForm
+              invoiceId={id}
+              onDone={(n) => {
+                setCancelOpen(false);
+                toast(`Cancelled with credit note ${n}`, 'success');
+                mutate();
+              }}
+              onClose={() => setCancelOpen(false)}
+            />
+          )}
+        </Card>
+      )}
     </div>
+  );
+}
+
+function CancelForm({ invoiceId, onDone, onClose }: { invoiceId: string; onDone: (cn: string) => void; onClose: () => void }) {
+  const [reason, setReason] = useState('');
+  const [err, setErr] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  return (
+    <form
+      className="space-y-3"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setSaving(true);
+        setErr(null);
+        try {
+          const r = await api<{ creditNoteNumber: string }>(`/invoices/${invoiceId}/cancel`, { body: { reason } });
+          onDone(r.creditNoteNumber);
+        } catch (x) {
+          setErr(x instanceof Error ? x.message : 'Could not cancel');
+          setSaving(false);
+        }
+      }}
+    >
+      <p className="text-sm text-zinc-700">
+        Cancelling issues a credit note for the full amount. The invoice stays in your records and its number is not reused.
+      </p>
+      <Field label="Reason" htmlFor="cancel-reason" error={err}>
+        <Input id="cancel-reason" value={reason} autoFocus required minLength={3} placeholder="e.g. Wrong customer" onChange={(e) => setReason(e.target.value)} />
+      </Field>
+      <div className="flex gap-2">
+        <Button type="submit" variant="danger" loading={saving} disabled={reason.trim().length < 3}>
+          Cancel invoice
+        </Button>
+        <Button type="button" variant="ghost" onClick={onClose}>
+          Keep it
+        </Button>
+      </div>
+    </form>
   );
 }
 

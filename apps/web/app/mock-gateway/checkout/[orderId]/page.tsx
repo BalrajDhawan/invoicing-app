@@ -47,6 +47,7 @@ export default function MockCheckout({ params }: { params: Promise<{ orderId: st
       <div className="mb-4 rounded-lg bg-amber-100 px-3 py-2 text-center text-xs font-semibold uppercase tracking-wide text-amber-900 ring-1 ring-amber-300">
         Mock payment gateway · test mode · no real money
       </div>
+      <h1 className="sr-only">Mock payment checkout</h1>
       <div className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-zinc-200">
         <div className="text-sm text-zinc-500">Paying for {order?.receipt ?? '…'}</div>
         {!order && !error ? (

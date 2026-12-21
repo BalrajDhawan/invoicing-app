@@ -1,12 +1,18 @@
 import PDFDocument from 'pdfkit';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { formatAmount } from '../money';
 import { stateName } from '../states';
 import { formatRate } from '../tax';
 import type { PdfInvoiceData } from '../types';
 
-const FONT_DIR = fileURLToPath(new URL('../../fonts/', import.meta.url));
+// Source layout: packages/shared/src/pdf -> ../../fonts. Compiled bundle: dist/*.js -> ./fonts.
+const FONT_DIR =
+  process.env.FONT_DIR ??
+  [new URL('../../fonts/', import.meta.url), new URL('./fonts/', import.meta.url)]
+    .map((u) => fileURLToPath(u))
+    .find((d) => existsSync(d + 'NotoSans-Regular.ttf')) ??
+  fileURLToPath(new URL('../../fonts/', import.meta.url));
 
 /** Fonts are read once per process / worker thread and reused for every document. */
 let fontCache: Record<string, Buffer> | null = null;

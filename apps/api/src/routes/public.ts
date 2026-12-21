@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import {
-  requeueMissingPdf, createCheckout, getGateway, getInvoiceRow, getLines, getPool, getStorage, notFound, toDto, verifyPublicToken, one } from '@inv/core';
+  requeueMissingPdf, createCheckout, creditNoteFor, getGateway, getInvoiceRow, getLines, getPool, getStorage, notFound, toDto, verifyPublicToken, one } from '@inv/core';
 
 /** Customer-facing routes. Access is by unguessable signed token only; no login. */
 export async function publicRoutes(app: FastifyInstance) {
@@ -17,6 +17,7 @@ export async function publicRoutes(app: FastifyInstance) {
       invoice: { ...dto, publicUrl: undefined },
       business: { name: b.name, gstin: b.gstin, address: b.address, stateCode: b.stateCode, phone: b.phone, upiId: b.upiId },
       customerAddress: row.customer_snapshot.address ?? null,
+      creditNoteNumber: row.status === 'void' ? ((await creditNoteFor(db, id))?.number ?? null) : null,
       showBranding: row.show_branding,
     };
   });

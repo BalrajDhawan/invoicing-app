@@ -37,7 +37,7 @@ class FakeGateway implements PaymentGateway {
     return parseRazorpayEvent(raw, h);
   }
   refundBooks: GatewayRefund[] = [];
-  async listPayments() {
+  async listPayments(_from?: Date, _to?: Date): Promise<GatewayPayment[]> {
     return this.books;
   }
   async listRefunds() {

@@ -25,7 +25,9 @@ export class PdfPool {
   }
 
   private spawn() {
-    const w = new Worker(new URL('./pdf-thread.ts', import.meta.url));
+    // .ts under tsx in development, .js in the compiled bundle (dist/pdf-thread.js next to dist/worker.js).
+    const ext = import.meta.url.endsWith('.ts') ? '.ts' : '.js';
+    const w = new Worker(new URL(`./pdf-thread${ext}`, import.meta.url));
     w.on('message', (m: any) => {
       const task = this.busy.get(w);
       this.busy.delete(w);

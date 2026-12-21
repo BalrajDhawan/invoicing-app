@@ -31,20 +31,31 @@ export function PayPanel({
   const [paying, setPaying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [waiting, setWaiting] = useState(returning && initial.status !== 'paid');
+  const [slow, setSlow] = useState(false);
 
   // After returning from checkout, poll until the gateway confirms (webhook). We never assume success.
   useEffect(() => {
     if (!waiting && s.pdfStatus === 'ready') return;
     let n = 0;
-    const t = setInterval(async () => {
+    let t: ReturnType<typeof setTimeout>;
+    const tick = async () => {
       n++;
       try {
         const next = await api<Status>(`/public/invoices/${token}/status`);
         setS(next);
-        if (next.amountPaidPaise !== initial.amountPaidPaise || next.status === 'paid' || n > 40) setWaiting(false);
+        if (next.amountPaidPaise !== initial.amountPaidPaise || next.status === 'paid') {
+          setWaiting(false);
+          setSlow(false);
+          return;
+        }
+        if (!waiting && next.pdfStatus === 'ready') return;
       } catch {}
-    }, 1500);
-    return () => clearInterval(t);
+      // Never offer "Pay" again while a payment may still be confirming: keep polling, just less often.
+      if (n > 40) setSlow(true);
+      t = setTimeout(tick, n > 40 ? 5000 : 1500);
+    };
+    t = setTimeout(tick, 1500);
+    return () => clearTimeout(t);
   }, [waiting, token, initial.amountPaidPaise, s.pdfStatus]);
 
   const pay = async () => {
@@ -84,7 +95,10 @@ export function PayPanel({
           {s.amountPaidPaise > 0 && <p className="tabular mt-1 text-right text-sm text-zinc-500">{formatINR(s.amountPaidPaise)} already paid</p>}
           {waiting ? (
             <div className="mt-4 flex items-center gap-2 rounded-lg bg-white p-3 text-sm text-zinc-700 ring-1 ring-zinc-200" role="status" aria-live="polite">
-              <Spinner className="size-4" /> Confirming your payment with the bank…
+              <Spinner className="size-4" />
+              {slow
+                ? "Still confirming with the bank. Please don't pay again: this page updates by itself once it's confirmed, and payments are re-checked automatically every few minutes."
+                : 'Confirming your payment with the bank…'}
             </div>
           ) : (
             <Button size="lg" className="mt-4 w-full" onClick={pay} loading={paying}>

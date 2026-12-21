@@ -2,15 +2,21 @@
   "name": "invoicing-app",
   "private": true,
   "version": "0.1.0",
-  "workspaces": ["packages/*", "apps/*"],
-  "engines": { "node": ">=22" },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "dev:api": "npm run dev -w @inv/api",
     "dev:worker": "npm run dev -w @inv/worker",
     "dev:web": "npm run dev -w @inv/web",
-    "build": "npm run build -w @inv/web",
-    "start": "node scripts/start-all.mjs",
+    "build": "npm run build:server && npm run build -w @inv/web",
+    "build:server": "node scripts/build-server.mjs",
+    "start": "bash scripts/start.sh",
     "migrate": "tsx packages/core/src/migrate-cli.ts",
     "seed": "tsx scripts/seed.ts",
     "test": "vitest run",
@@ -22,6 +28,7 @@
   "devDependencies": {
     "@types/node": "^22.10.0",
     "@types/pg": "^8.11.10",
+    "esbuild": "^0.28.2",
     "tsx": "^4.19.0",
     "typescript": "~5.9.0",
     "vitest": "^3.2.0"

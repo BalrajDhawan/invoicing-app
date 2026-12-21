@@ -18,6 +18,7 @@ services:
   app:
     build: .
     image: parchi-app
+    pull_policy: build
     environment: &env
       DATABASE_URL: postgres://postgres:postgres@db:5432/invoicing
       APP_ROLE: all
@@ -25,10 +26,14 @@ services:
       PORT: '3000'
       API_PORT: '4000'
       PUBLIC_BASE_URL: http://localhost:3000
-      SESSION_SECRET: compose-dev-session-secret
-      PUBLIC_LINK_SECRET: compose-dev-link-secret
-      ADMIN_TOKEN: dev-admin-token
-      MOCK_GATEWAY_WEBHOOK_SECRET: mock-webhook-secret
+      # Local-only values (the image refuses dev defaults in production mode). Change them for any shared deployment.
+      SESSION_SECRET: compose-local-session-secret-0001
+      PUBLIC_LINK_SECRET: compose-local-link-secret-00001
+      ADMIN_TOKEN: compose-local-admin-token-00001
+      MOCK_GATEWAY_WEBHOOK_SECRET: compose-local-webhook-secret-01
+      MOCK_GATEWAY_KEY_SECRET: compose-local-gateway-key-0001
+      # Served over plain http://localhost, so Secure cookies are explicitly opted out here only.
+      ALLOW_INSECURE_COOKIES: 'true'
       MOCK_GATEWAY_WEBHOOK_URL: http://127.0.0.1:4000/webhooks/mock
       STORAGE_DIR: /app/storage
       WORKER_IN_PROCESS: 'false'
@@ -42,7 +47,9 @@ services:
 
   # Background workers run as their own service (outbox relay, PDF threads, notifications, scheduler).
   worker:
+    build: .
     image: parchi-app
+    pull_policy: build
     environment:
       <<: *env
       APP_ROLE: worker

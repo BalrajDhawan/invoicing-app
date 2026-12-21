@@ -39,6 +39,48 @@ const addDays = (d: string, n: number) => {
   return x.toISOString().slice(0, 10);
 };
 const paiseToRupeesInput = (p: number) => (p % 100 === 0 ? String(p / 100) : (p / 100).toFixed(2));
+
+// Local copy of each draft, used when the server can't be reached. Pruned after 7 days.
+const LOCAL_PREFIX = 'draft:';
+const LOCAL_TTL_MS = 7 * 86_400_000;
+type LocalDraft = { savedAt: number; data: DraftData };
+function readLocalDraft(id: string): LocalDraft | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(LOCAL_PREFIX + id) ?? 'null');
+    return v && v.savedAt && v.data ? v : null;
+  } catch {
+    return null;
+  }
+}
+function localDrafts(): Array<{ id: string } & LocalDraft> {
+  const out: Array<{ id: string } & LocalDraft> = [];
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (!k?.startsWith(LOCAL_PREFIX)) continue;
+      const d = readLocalDraft(k.slice(LOCAL_PREFIX.length));
+      if (!d || Date.now() - d.savedAt > LOCAL_TTL_MS) localStorage.removeItem(k);
+      else out.push({ id: k.slice(LOCAL_PREFIX.length), ...d });
+    }
+  } catch {}
+  return out;
+}
+export function draftSummary(d: DraftData) {
+  const total = d.lines.reduce((acc, l) => {
+    const p = rupeesToPaise(l.price);
+    const q = Number(l.quantity);
+    return p !== null && q > 0 ? acc + Math.round(q * p * (1 + l.gstRateBp / 10000)) : acc;
+  }, 0);
+  const items = d.lines.filter((l) => l.description.trim()).length;
+  return { customer: d.customer?.name ?? 'No customer yet', items, total };
+}
+export function timeAgo(ts: number | string) {
+  const s = Math.max(0, Math.round((Date.now() - new Date(ts).getTime()) / 1000));
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} d ago`;
+}
 const emptyLine = (rate: number): LineState => ({ key: uid(), itemId: null, description: '', hsn: null, quantity: '1', price: '', gstRateBp: rate });
 
 export function CreateInvoiceForm() {
@@ -48,9 +90,12 @@ export function CreateInvoiceForm() {
   const { data: me } = useMe();
   const welcome = params.get('welcome') === '1';
 
-  // Timing for the "create and send in under 60 seconds" goal: starts when the form opens.
-  const startedAt = useRef<number>(Date.now());
-  const [draftId] = useState<string>(() => params.get('draft') ?? uid());
+  // Timing for the "create and send in under 60 seconds" goal: a monotonic clock from when the form opens,
+  // so the device's wall clock (often wrong on phones) cannot distort it.
+  const openedAt = useRef<number>(typeof performance !== 'undefined' ? performance.now() : 0);
+  const [draftId, setDraftId] = useState<string>(() => params.get('draft') ?? uid());
+  const [resumable, setResumable] = useState<Array<{ id: string; data: DraftData; updatedAt: string | number }>>([]);
+  const [focusErrors, setFocusErrors] = useState(0);
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [lines, setLines] = useState<LineState[]>([]);
   const [notes, setNotes] = useState('');
@@ -59,7 +104,7 @@ export function CreateInvoiceForm() {
   const [showMore, setShowMore] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<{ message: string; code?: string } | null>(null);
-  const [submitting, setSubmitting] = useState<false | 'creating' | 'sending'>(false);
+  const [submitting, setSubmitting] = useState<false | 'creating'>(false);
   const [draftState, setDraftState] = useState<'idle' | 'saving' | 'saved' | 'offline'>('idle');
   const [loaded, setLoaded] = useState(false);
   const idemKey = useRef<string | null>(null);
@@ -72,24 +117,27 @@ export function CreateInvoiceForm() {
     (async () => {
       const resume = params.get('draft');
       if (resume) {
+        let data: DraftData | null = null;
         try {
-          const d = await api<{ data: DraftData }>(`/drafts/${resume}`);
-          setCustomer(d.data.customer);
-          setLines(d.data.lines?.length ? d.data.lines : [emptyLine(defaultRate)]);
-          setNotes(d.data.notes ?? '');
-          if (d.data.issueDate) setIssueDate(d.data.issueDate);
-          if (d.data.dueDate) setDueDate(d.data.dueDate);
+          data = (await api<{ data: DraftData }>(`/drafts/${resume}`)).data;
+        } catch {
+          data = readLocalDraft(resume)?.data ?? null; // offline or not yet synced: use this device's copy
+        }
+        if (data) {
+          applyDraft(data);
           setLoaded(true);
           return;
-        } catch {
-          /* fall through to a fresh form */
         }
       }
       setDueDate(addDays(today(), me.business.defaultDueDays));
+      // Offer to resume recent unsent drafts (server list, or this device's copies when offline).
+      api<{ items: Array<{ id: string; data: DraftData; updatedAt: string }> }>('/drafts')
+        .then((r) => setResumable(r.items.filter((d) => d.id !== draftId)))
+        .catch(() => setResumable(localDrafts().filter((d) => d.id !== draftId).map((d) => ({ id: d.id, data: d.data, updatedAt: d.savedAt }))));
       if (welcome) {
         try {
-          const [c, i] = await Promise.all([api<{ items: Customer[] }>('/customers?limit=1'), api<{ items: Item[] }>('/items?limit=1')]);
-          if (c.items[0]) setCustomer(c.items[0]);
+          // No sample customer: the first invoice must go to a real customer (it gets a real GST number).
+          const i = await api<{ items: Item[] }>('/items?limit=1');
           const it = i.items[0];
           setLines([
             it
@@ -104,7 +152,37 @@ export function CreateInvoiceForm() {
       }
       setLoaded(true);
     })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [me, loaded, params, welcome, defaultRate]);
+
+  function applyDraft(data: DraftData) {
+    setCustomer(data.customer);
+    setLines(data.lines?.length ? data.lines : [emptyLine(defaultRate)]);
+    setNotes(data.notes ?? '');
+    if (data.issueDate) setIssueDate(data.issueDate);
+    if (data.dueDate) setDueDate(data.dueDate);
+  }
+
+  function resumeDraft(d: { id: string; data: DraftData }) {
+    setDraftId(d.id);
+    applyDraft(d.data);
+    setResumable([]);
+    window.history.replaceState(null, '', `/app/invoices/new?draft=${d.id}`);
+  }
+
+  async function discardDraft(id: string) {
+    setResumable((r) => r.filter((x) => x.id !== id));
+    try {
+      localStorage.removeItem(LOCAL_PREFIX + id);
+    } catch {}
+    await api(`/drafts/${id}`, { method: 'DELETE' }).catch(() => {});
+  }
+
+  // Move focus to the first invalid field after React has rendered the error state.
+  useEffect(() => {
+    if (!focusErrors) return;
+    (document.querySelector('[aria-invalid="true"]') as HTMLElement | null)?.focus();
+  }, [focusErrors]);
 
   // ---- derived: payload + live totals (same tax code as the server) ----
   const parsedLines = useMemo(
@@ -159,8 +237,12 @@ export function CreateInvoiceForm() {
     if (!meaningful || submitting) return;
     setDraftState('saving');
     try {
-      localStorage.setItem(`draft:${draftId}`, JSON.stringify(debouncedDraft));
+      localStorage.setItem(LOCAL_PREFIX + draftId, JSON.stringify({ savedAt: Date.now(), data: debouncedDraft }));
     } catch {}
+    // Keep the draft id in the URL so a refresh or a shared tab resumes the same draft.
+    if (!new URLSearchParams(window.location.search).get('draft')) {
+      window.history.replaceState(null, '', `/app/invoices/new?draft=${draftId}`);
+    }
     api(`/drafts/${draftId}`, { method: 'PUT', body: { data: debouncedDraft } })
       .then(() => setDraftState('saved'))
       .catch(() => setDraftState('offline'));
@@ -174,9 +256,14 @@ export function CreateInvoiceForm() {
     if (!customer) e.customer = 'Pick or add a customer';
     lines.forEach((l, i) => {
       if (!l.description.trim()) e[`line${i}.description`] = 'Item name is required';
-      if (!(Number(l.quantity) > 0)) e[`line${i}.quantity`] = 'Qty > 0';
-      if (rupeesToPaise(l.price) === null) e[`line${i}.price`] = 'Enter a price';
+      const q = Number(l.quantity);
+      if (!(q >= 0.001) || Math.abs(q * 1000 - Math.round(q * 1000)) > 1e-6) e[`line${i}.quantity`] = 'Enter a quantity (up to 3 decimals)';
+      if (rupeesToPaise(l.price) === null) e[`line${i}.price`] = 'Enter a price, e.g. 450 or 99.50';
     });
+    if (dueDate && dueDate < issueDate) e.dueDate = 'Due date cannot be before the invoice date';
+    lines.forEach(() => {
+    });
+    if (e.dueDate) setShowMore(true);
     setErrors(e);
     return Object.keys(e).length === 0;
   }
@@ -184,37 +271,27 @@ export function CreateInvoiceForm() {
   async function submit() {
     setSubmitError(null);
     if (!validate()) {
-      const first = document.querySelector('[aria-invalid="true"]') as HTMLElement | null;
-      first?.focus();
+      setFocusErrors((n) => n + 1);
       return;
     }
     if (!idemKey.current) idemKey.current = uid();
     setSubmitting('creating');
-    let invoiceId: string | null = null;
+    const formElapsedMs = Math.max(0, Math.round(performance.now() - openedAt.current));
     try {
       const inv = await api<{ id: string }>('/invoices', {
-        body: { ...payload, startedAt: startedAt.current, draftId },
+        body: { ...payload, formElapsedMs, draftId },
         headers: { 'idempotency-key': idemKey.current },
       });
-      invoiceId = inv.id;
-      setSubmitting('sending');
-      const sent = await api<{ createToSendMs: number | null }>(`/invoices/${inv.id}/send`, {
-        body: { channels: ['link', 'whatsapp'], startedAt: startedAt.current },
-      });
       try {
-        localStorage.removeItem(`draft:${draftId}`);
+        localStorage.removeItem(LOCAL_PREFIX + draftId);
       } catch {}
-      const secs = sent.createToSendMs !== null ? Math.round(sent.createToSendMs / 1000) : null;
-      router.push(`/app/invoices/${inv.id}?sent=1${secs !== null ? `&t=${secs}` : ''}`);
+      // Not "sent" yet: the invoice is marked sent only when the owner actually shares it (next screen).
+      router.push(`/app/invoices/${inv.id}?created=1`);
     } catch (err) {
       setSubmitting(false);
-      if (invoiceId) {
-        // Created but "send" failed (e.g. network): the invoice exists; let the user share from its page.
-        toast('Invoice created. Open it to share.', 'info');
-        router.push(`/app/invoices/${invoiceId}`);
-        return;
-      }
-      if (err instanceof ApiError) setSubmitError({ message: err.message, code: err.code });
+      if (err instanceof ApiError && err.details && err.code === 'validation_failed') {
+        setSubmitError({ message: err.message, code: err.code });
+      } else if (err instanceof ApiError) setSubmitError({ message: err.message, code: err.code });
       else setSubmitError({ message: 'Something went wrong. Your draft is saved; try again.' });
     }
   }
@@ -243,9 +320,38 @@ export function CreateInvoiceForm() {
 
       {welcome && (
         <div className="mb-4 rounded-xl bg-brand-50 p-4 text-sm text-brand-900 ring-1 ring-brand-100">
-          <b>Welcome!</b> We filled in a sample customer and item so you can see how it works. Change anything, then tap{' '}
-          <b>Create &amp; send</b>.
+          <b>Welcome!</b> Type the name of a customer you are billing today (you can add them right here). We filled in a sample
+          item you can change. Then tap <b>Create invoice</b> and share it on WhatsApp.
         </div>
+      )}
+
+      {resumable.length > 0 && (
+        <Card className="mb-4 p-4">
+          <h2 className="text-sm font-semibold">Unsent drafts</h2>
+          <ul className="mt-2 divide-y divide-zinc-100">
+            {resumable.slice(0, 3).map((d) => {
+              const sum = draftSummary(d.data);
+              return (
+                <li key={d.id} className="flex items-center justify-between gap-3 py-2 text-sm">
+                  <div className="min-w-0">
+                    <div className="truncate font-medium">{sum.customer}</div>
+                    <div className="text-xs text-zinc-500">
+                      {sum.items} item{sum.items === 1 ? '' : 's'} · <span className="tabular">{formatINR(sum.total)}</span> · {timeAgo(d.updatedAt)}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 gap-1">
+                    <Button size="sm" variant="secondary" onClick={() => resumeDraft(d)}>
+                      Resume
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => discardDraft(d.id)} aria-label={`Discard draft for ${sum.customer}`}>
+                      Discard
+                    </Button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </Card>
       )}
 
       <div className="space-y-4">
@@ -258,6 +364,7 @@ export function CreateInvoiceForm() {
             }}
             businessState={me.business.stateCode}
             error={errors.customer}
+            autoFocus={welcome}
           />
         </Card>
 
@@ -303,10 +410,10 @@ export function CreateInvoiceForm() {
           {showMore && (
             <div className="mt-4 grid gap-4 sm:grid-cols-2">
               <Field label="Invoice date" htmlFor="issueDate">
-                <Input id="issueDate" type="date" value={issueDate} onChange={(e) => setIssueDate(e.target.value)} />
+                <Input id="issueDate" type="date" value={issueDate} max={today()} onChange={(e) => setIssueDate(e.target.value)} />
               </Field>
-              <Field label="Due date" htmlFor="dueDate">
-                <Input id="dueDate" type="date" value={dueDate} min={issueDate} onChange={(e) => setDueDate(e.target.value)} />
+              <Field label="Due date" htmlFor="dueDate" error={errors.dueDate}>
+                <Input id="dueDate" type="date" value={dueDate} min={issueDate} invalid={!!errors.dueDate} onChange={(e) => setDueDate(e.target.value)} />
               </Field>
               <Field label="Notes (shown on invoice)" htmlFor="notes" className="sm:col-span-2">
                 <Input id="notes" value={notes} maxLength={1000} placeholder="e.g. Thank you! UPI: you@upi" onChange={(e) => setNotes(e.target.value)} />
@@ -334,7 +441,7 @@ export function CreateInvoiceForm() {
         {/* Desktop action */}
         <div className="hidden justify-end md:flex">
           <Button size="lg" onClick={submit} loading={!!submitting}>
-            {submitting === 'creating' ? 'Creating…' : submitting === 'sending' ? 'Preparing link…' : 'Create & send'}
+            {submitting ? 'Creating…' : 'Create invoice'}
           </Button>
         </div>
       </div>
@@ -346,7 +453,7 @@ export function CreateInvoiceForm() {
           <span className="tabular text-lg font-semibold">{formatINR(totals?.totalPaise ?? 0)}</span>
         </div>
         <Button size="lg" className="w-full" onClick={submit} loading={!!submitting}>
-          {submitting === 'creating' ? 'Creating…' : submitting === 'sending' ? 'Preparing link…' : 'Create & send'}
+          {submitting ? 'Creating…' : 'Create invoice'}
         </Button>
       </div>
     </div>
@@ -401,11 +508,13 @@ function CustomerSection({
   onChange,
   businessState,
   error,
+  autoFocus,
 }: {
   customer: Customer | null;
   onChange: (c: Customer | null) => void;
   businessState: string;
   error?: string;
+  autoFocus?: boolean;
 }) {
   const [q, setQ] = useState('');
   const dq = useDebounced(q, 150);
@@ -447,6 +556,7 @@ function CustomerSection({
         onCreate={(name) => setCreating(name)}
         createLabel={(n) => `Add new customer “${n}”`}
         invalid={!!error}
+        autoFocus={autoFocus}
         renderOption={(c) => (
           <div>
             <div className="font-medium">{c.name}</div>
@@ -596,7 +706,20 @@ function LineRow({
           <label htmlFor={`qty-${line.key}`} className="mb-0.5 block text-xs text-zinc-500">
             Qty
           </label>
-          <Input id={`qty-${line.key}`} inputMode="decimal" value={line.quantity} invalid={!!e('quantity')} onChange={(ev) => onChange({ quantity: ev.target.value })} className="tabular" />
+          <Input
+            id={`qty-${line.key}`}
+            inputMode="decimal"
+            value={line.quantity}
+            invalid={!!e('quantity')}
+            aria-describedby={e('quantity') ? `qty-err-${line.key}` : undefined}
+            onChange={(ev) => onChange({ quantity: ev.target.value })}
+            className="tabular"
+          />
+          {e('quantity') && (
+            <p id={`qty-err-${line.key}`} className="mt-1 text-xs text-red-600">
+              {e('quantity')}
+            </p>
+          )}
         </div>
         <div>
           <label htmlFor={`price-${line.key}`} className="mb-0.5 block text-xs text-zinc-500">
@@ -608,9 +731,15 @@ function LineRow({
             placeholder="0"
             value={line.price}
             invalid={!!e('price')}
+            aria-describedby={e('price') ? `price-err-${line.key}` : undefined}
             onChange={(ev) => onChange({ price: ev.target.value })}
             className="tabular"
           />
+          {e('price') && (
+            <p id={`price-err-${line.key}`} className="mt-1 text-xs text-red-600">
+              {e('price')}
+            </p>
+          )}
         </div>
         <div>
           <label htmlFor={`gst-${line.key}`} className="mb-0.5 block text-xs text-zinc-500">
@@ -625,8 +754,24 @@ function LineRow({
           </Select>
         </div>
       </div>
-      <div className={cn('mt-2 text-right text-xs text-zinc-500', lineTotal === null && 'invisible')}>
+      <div className="mt-2 flex items-end justify-between gap-3">
+        <div className="w-32">
+          <label htmlFor={`hsn-${line.key}`} className="mb-0.5 block text-xs text-zinc-500">
+            HSN/SAC (optional)
+          </label>
+          <Input
+            id={`hsn-${line.key}`}
+            inputMode="numeric"
+            maxLength={8}
+            value={line.hsn ?? ''}
+            invalid={!!e('hsn')}
+            onChange={(ev) => onChange({ hsn: ev.target.value.replace(/\D/g, '') || null })}
+            className="tabular h-9"
+          />
+        </div>
+      <div className={cn('text-right text-xs text-zinc-500', lineTotal === null && 'invisible')}>
         <span className="tabular">{lineTotal !== null ? `${formatINR(lineTotal)} + ${formatRate(line.gstRateBp)} GST` : '-'}</span>
+      </div>
       </div>
     </li>
   );

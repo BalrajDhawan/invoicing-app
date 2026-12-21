@@ -1,16 +1,18 @@
 import type { Metadata } from 'next';
+import { cache } from 'react';
 import { notFound } from 'next/navigation';
 import { formatINR, formatRate, stateName } from '@inv/shared';
 import { PayPanel } from './pay-panel';
 
 const API = process.env.API_INTERNAL_URL ?? 'http://localhost:4000';
 
-async function load(token: string) {
+// cache(): generateMetadata and the page share one fetch per request.
+const load = cache(async function load(token: string) {
   const res = await fetch(`${API}/public/invoices/${encodeURIComponent(token)}`, { cache: 'no-store' });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Could not load invoice (${res.status})`);
   return res.json();
-}
+});
 
 export async function generateMetadata({ params }: { params: Promise<{ token: string }> }): Promise<Metadata> {
   const data = await load((await params).token).catch(() => null);
@@ -34,7 +36,10 @@ export default async function PublicInvoicePage({ params }: { params: Promise<{ 
         <div className="border-b border-zinc-100 p-5 sm:p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:justify-between">
             <div>
-              <div className="text-lg font-semibold">{b.name}</div>
+              <h1 className="text-lg font-semibold">
+                {b.name}
+                <span className="sr-only"> · invoice {inv.number}</span>
+              </h1>
               <div className="text-sm text-zinc-500">{[b.address, stateName(b.stateCode)].filter(Boolean).join(', ')}</div>
               {b.gstin && <div className="text-sm text-zinc-500">GSTIN {b.gstin}</div>}
             </div>
@@ -46,6 +51,13 @@ export default async function PublicInvoicePage({ params }: { params: Promise<{ 
           </div>
         </div>
 
+        {inv.status === 'void' ? (
+          <div className="bg-zinc-100 p-5 text-sm text-zinc-800 sm:p-6" role="status">
+            <b>This invoice was cancelled</b>
+            {data.creditNoteNumber ? <> (credit note <span className="tabular">{data.creditNoteNumber}</span>)</> : null}. Nothing is due.
+            Contact {b.name} if you have questions.
+          </div>
+        ) : (
         <PayPanel
           token={token}
           initial={{ status: inv.status, amountDuePaise: inv.amountDuePaise, amountPaidPaise: inv.amountPaidPaise, pdfStatus: inv.pdfStatus }}
@@ -53,6 +65,7 @@ export default async function PublicInvoicePage({ params }: { params: Promise<{ 
           dueDate={inv.dueDate ? fmtDate(inv.dueDate) : null}
           overdue={inv.overdue}
         />
+        )}
 
         <div className="p-5 text-sm sm:p-6">
           <div className="text-xs font-medium text-zinc-500">Billed to</div>
@@ -98,7 +111,7 @@ export default async function PublicInvoicePage({ params }: { params: Promise<{ 
         </dl>
         {inv.notes && <p className="border-t border-zinc-100 p-5 text-sm text-zinc-600 sm:p-6">{inv.notes}</p>}
       </div>
-      {data.showBranding && <p className="mt-6 text-center text-xs text-zinc-400">Sent with Parchi · free GST invoicing</p>}
+      {data.showBranding && <p className="mt-6 text-center text-xs text-zinc-600">Sent with Parchi · free GST invoicing</p>}
     </main>
   );
 }
