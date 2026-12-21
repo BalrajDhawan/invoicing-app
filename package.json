@@ -23,9 +23,12 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && npm run typecheck -w @inv/web",
     "load:demo": "tsx scripts/load-demo.ts",
     "demo:video": "tsx scripts/demo-video.ts",
-    "pdf:check": "tsx scripts/pdf-devanagari-check.ts"
+    "pdf:check": "tsx scripts/pdf-devanagari-check.ts",
+    "test:e2e": "playwright test",
+    "start:e2e": "node dist/api.js"
   },
   "devDependencies": {
+    "@playwright/test": "^1.63.0",
     "@types/node": "^22.10.0",
     "@types/pg": "^8.11.10",
     "esbuild": "^0.28.2",

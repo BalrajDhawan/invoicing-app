@@ -23,9 +23,7 @@ ENV NEXT_TELEMETRY_DISABLED=1
 # The web app rewrites /api/* to the API on localhost (same container), see apps/web/next.config.ts
 ARG API_INTERNAL_URL=http://localhost:4000
 ENV API_INTERNAL_URL=${API_INTERNAL_URL}
-RUN npm run build:server && npm run build -w @inv/web \
- && cp -r apps/web/.next/static apps/web/.next/standalone/apps/web/.next/static \
- && if [ -d apps/web/public ]; then cp -r apps/web/public apps/web/.next/standalone/apps/web/public; fi
+RUN npm run build:server && npm run build -w @inv/web
 
 # ---------- production dependencies of the API / worker only ----------
 FROM node:22-bookworm-slim AS prod-deps

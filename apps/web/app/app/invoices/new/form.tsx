@@ -226,13 +226,15 @@ export function CreateInvoiceForm() {
   // ---- autosave draft (debounced) ----
   const draftData: DraftData = useMemo(() => ({ customer, lines, notes, issueDate, dueDate }), [customer, lines, notes, issueDate, dueDate]);
   const debouncedDraft = useDebounced(draftData, 800);
-  const touched = useRef(false);
+  // Save only when the form differs from how it was loaded (not "skip the first change", which lost fast edits).
+  const initialJson = useRef<string | null>(null);
   useEffect(() => {
-    if (!loaded) return;
-    if (!touched.current) {
-      touched.current = true;
-      return;
-    }
+    if (loaded && initialJson.current === null) initialJson.current = JSON.stringify(draftData);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded]);
+  useEffect(() => {
+    if (!loaded || initialJson.current === null) return;
+    if (JSON.stringify(debouncedDraft) === initialJson.current) return;
     const meaningful = debouncedDraft.customer || debouncedDraft.lines.some((l) => l.description || l.price);
     if (!meaningful || submitting) return;
     setDraftState('saving');

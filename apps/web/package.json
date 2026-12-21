@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev -p ${WEB_PORT:-3000}",
-    "build": "next build",
+    "build": "next build && node scripts/copy-static.mjs",
     "start": "next start -p ${PORT:-3000}",
     "typecheck": "tsc --noEmit"
   },
