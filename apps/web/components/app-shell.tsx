@@ -56,7 +56,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           ))}
         </nav>
         {/* Account: the business and login, kept low-key at the bottom of the sidebar. */}
-        <Link href="/app/settings" className="mt-auto rounded-lg px-3 py-2 text-xs text-zinc-500 hover:bg-zinc-100" aria-label="Account and business settings">
+        <Link href="/app/settings" className="mt-auto rounded-lg px-3 py-2 text-xs text-zinc-500 hover:bg-zinc-100" title="Account and business settings">
           <div className="truncate font-medium text-zinc-700">{me?.business.name ?? <Skeleton className="h-3 w-24" />}</div>
           <div className="truncate">{me?.user.email}</div>
         </Link>

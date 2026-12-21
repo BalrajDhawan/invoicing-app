@@ -228,7 +228,10 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
               )}
             </>
           ) : (
-            <div className="text-zinc-600">Bill of Supply: no GST charged.</div>
+            <div className="text-zinc-600">
+              <dt className="sr-only">GST</dt>
+              <dd>Bill of Supply: no GST charged.</dd>
+            </div>
           )}
           <div className="flex justify-between pt-1 text-base font-semibold">
             <dt>Total</dt>

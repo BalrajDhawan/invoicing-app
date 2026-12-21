@@ -6,6 +6,7 @@ import { fetcher } from '@/lib/api';
 import { ButtonLink, Card, EmptyState, ErrorState, Icon, Skeleton } from '@/components/ui';
 import { InvoiceRow } from '@/components/invoice-row';
 import { draftSummary, timeAgo } from '@/lib/drafts';
+import { useMe } from '@/lib/hooks';
 
 interface Dashboard {
   invoicesThisMonth: number;
@@ -39,6 +40,7 @@ function Stat({ label, value, sub, tone }: { label: string; value: string; sub?:
 export default function DashboardPage() {
   const { data, error, isLoading, mutate } = useSWR<Dashboard>('/dashboard', fetcher, { refreshInterval: 15000 });
   const { data: plan } = useSWR<any>('/plan', fetcher);
+  const { data: me } = useMe();
   const { data: drafts } = useSWR<{ items: Array<{ id: string; data: any; updatedAt: string }> }>('/drafts', fetcher);
 
   if (error) return <ErrorState message={error.message} onRetry={() => mutate()} />;
@@ -69,7 +71,7 @@ export default function DashboardPage() {
               {drafts.items.length} unsent draft{drafts.items.length === 1 ? '' : 's'}
             </div>
             <div className="truncate text-xs text-zinc-500">
-              Latest: {draftSummary(drafts.items[0].data).title} · {timeAgo(drafts.items[0].updatedAt)}
+              Latest: {draftSummary(drafts.items[0].data, !me?.business.gstin).title} · {timeAgo(drafts.items[0].updatedAt)}
             </div>
           </div>
           <ButtonLink href={`/app/invoices/new?draft=${drafts.items[0].id}`} variant="secondary" size="sm">

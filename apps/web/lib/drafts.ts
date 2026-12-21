@@ -56,13 +56,13 @@ export function startedLines(d: DraftData) {
   return d.lines.filter((l) => l.description.trim() || l.price.trim());
 }
 
-/** Label for a draft: customer, else first item name, else its amount. */
-export function draftSummary(d: DraftData) {
+/** Label for a draft: customer, else first item name, else its amount. No GST is added for a Bill of Supply. */
+export function draftSummary(d: DraftData, billOfSupply = false) {
   const lines = startedLines(d);
   const total = lines.reduce((acc, l) => {
     if (quantityError(l.quantity) || priceError(l.price)) return acc;
     const p = rupeesToPaise(l.price)!;
-    return acc + Math.round(Number(l.quantity) * p * (1 + l.gstRateBp / 10000));
+    return acc + Math.round(Number(l.quantity) * p * (1 + (billOfSupply ? 0 : l.gstRateBp) / 10000));
   }, 0);
   const firstItem = lines.find((l) => l.description.trim())?.description.trim();
   const title = d.customer?.name ?? firstItem ?? `Draft for ${formatINR(total)}`;

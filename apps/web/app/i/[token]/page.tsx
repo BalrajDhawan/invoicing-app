@@ -108,7 +108,10 @@ export default async function PublicInvoicePage({ params }: { params: Promise<{ 
         </table>
         <dl className="space-y-1 border-t border-zinc-200 p-5 text-sm sm:p-6">
           {inv.documentType === 'bill_of_supply' ? (
-            <div className="text-zinc-600">Bill of Supply: the supplier is not registered under GST, so no GST is charged.</div>
+            <div className="text-zinc-600">
+              <dt className="sr-only">GST</dt>
+              <dd>Bill of Supply: the supplier is not registered under GST, so no GST is charged.</dd>
+            </div>
           ) : (
           <>
           <div className="flex justify-between text-zinc-600"><dt>Taxable value</dt><dd className="tabular">{formatINR(inv.subtotalPaise)}</dd></div>

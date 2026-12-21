@@ -374,7 +374,7 @@ export function CreateInvoiceForm() {
           <h2 className="text-sm font-semibold">Unsent drafts</h2>
           <ul className="mt-2 divide-y divide-zinc-100">
             {resumable.slice(0, 3).map((d) => {
-              const sum = draftSummary(d.data);
+              const sum = draftSummary(d.data, billOfSupply);
               return (
                 <li key={d.id} className="flex items-center justify-between gap-3 py-2 text-sm">
                   <div className="min-w-0">
