@@ -7,7 +7,7 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
       postgres:
@@ -24,8 +24,8 @@ jobs:
       PUBLIC_BASE_URL: http://localhost:3000
       CI: 'true'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -40,10 +40,11 @@ jobs:
       - name: Migrate
         run: node dist/migrate.js
       - name: Install Playwright browser
+        # Pinned runner image; a third-party apt source on newer images has returned 403 and broken --with-deps.
         run: npx playwright install --with-deps chromium
       - name: End-to-end tests (Playwright)
         run: npx playwright test
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         if: failure()
         with:
           name: playwright-report
@@ -51,9 +52,9 @@ jobs:
           retention-days: 7
 
   docker:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build image
         run: docker build -t parchi-app .
